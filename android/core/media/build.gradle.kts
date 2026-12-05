@@ -38,6 +38,8 @@ android {
     testOptions.unitTests.all { test ->
         // Network proof of the Vega engine: ./gradlew :core:media:testDebugUnitTest -Pvega.live
         if (project.hasProperty("vega.live")) test.systemProperty("vega.live", "true")
+        // try a candidate commit before approving it: -Pvega.commit=<sha> -Pvega.providers=1flex,autoEmbed
+        listOf("vega.commit", "vega.providers").forEach { k -> project.findProperty(k)?.let { test.systemProperty(k, it.toString()) } }
     }
 }
 

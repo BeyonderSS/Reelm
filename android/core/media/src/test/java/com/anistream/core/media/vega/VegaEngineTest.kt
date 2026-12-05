@@ -116,7 +116,8 @@ class VegaEngineTest {
         assertTrue(streams.any { (it as JsonObject)["link"]!!.jsonPrimitive.content.startsWith("http") })
     }
 
-    /** Live: the app's whole per-provider pipeline on the server's pinned commit + first 10 enabled. Run with -Pvega.live. */
+    /** Live: the app's whole per-provider pipeline on the server's pinned commit + first 10 enabled. Run with -Pvega.live;
+     *  -Pvega.commit / -Pvega.providers (comma list) test a candidate commit or other providers instead. */
     @Test
     fun pipeline() = runBlocking {
         assumeTrue(System.getProperty("vega.live") == "true")
@@ -124,10 +125,11 @@ class VegaEngineTest {
             client.newCall(Request.Builder().url("https://reelm-api.ssbeyonder.workers.dev/v1/sources").build()).execute()
                 .use { VegaSources.parseRegistry(kotlinx.serialization.json.Json.parseToJsonElement(it.body!!.string()).jsonObject["vega"]) }
         }.getOrNull() ?: VegaSources.DEFAULT
-        val base = "https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@${reg.commit}/dist"
+        val commit = System.getProperty("vega.commit") ?: reg.commit
+        val base = "https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@$commit/dist"
         val titles = listOf(Quad("Spider-Man: No Way Home", 2021, 0, 0), Quad("Breaking Bad", 2008, 2, 3))
         val results = coroutineScope {
-            reg.enabled.take(10).map { p ->
+            (System.getProperty("vega.providers")?.split(",") ?: reg.enabled.take(10)).map { p ->
                 async(Dispatchers.IO) {
                     val files = listOf("posts", "meta", "stream", "episodes").mapNotNull { f ->
                         client.newCall(Request.Builder().url("$base/$p/$f.js").build()).execute().use { r -> if (r.isSuccessful) f to r.body!!.string() else null }
@@ -145,7 +147,7 @@ class VegaEngineTest {
                 }
             }.awaitAll().flatten()
         }
-        println("=== vega ${reg.commit}\n" + results.joinToString("\n"))
+        println("=== vega $commit\n" + results.joinToString("\n"))
     }
 
     /** Live: the NetMirror providers unlock a session (~35 s ad-verify poll, then cached) and return HLS. Run with -Pvega.live. */
