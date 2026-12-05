@@ -158,9 +158,37 @@ async function cors({ url }) {
   return { ok: true };
 }
 
+// openWebView (1.5): some steps only pass in a real browser — NetMirror's `userver` ad-visit and the hubcloud/zeefliz
+// Cloudflare WAF both answer "Just a moment…" to a bare fetch. Open the url in a background tab, let Cloudflare clear
+// and any redirect settle, then hand the provider the final page's cookies and UA (the vega-app openWebView contract).
+// The tab is always closed. ponytail: one tab at a time is plenty (an unlock runs ~once per 12 h).
+async function webview({ url, waitForCookie, timeoutMs = 25000 }) {
+  if (!allowed(url, true)) throw new Error("host not allowed");
+  const tab = await chrome.tabs.create({ url, active: false });
+  const id = tab.id;
+  const ready = async () => {
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (!t || t.status !== "complete") return null;
+    if (waitForCookie) return (await chrome.cookies.get({ url: t.url, name: waitForCookie }).catch(() => null)) ? t : null;
+    return t;
+  };
+  try {
+    const start = Date.now();
+    let t = null;
+    while (Date.now() - start < timeoutMs && !(t = await ready())) await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, 2500)); // let an ad redirect or late cookie land
+    t = (await chrome.tabs.get(id).catch(() => null)) || t;
+    const final = t?.url || url;
+    const all = await chrome.cookies.getAll({ url: final }).catch(() => []);
+    const grab = (fn) => chrome.scripting.executeScript({ target: { tabId: id }, func: fn }).then(([r]) => r?.result ?? "", () => "");
+    const [data, userAgent] = await Promise.all([grab(() => document.documentElement.outerHTML), grab(() => navigator.userAgent)]);
+    return { data, cookies: all.map((c) => `${c.name}=${c.value}`).join("; "), cookieMap: Object.fromEntries(all.map((c) => [c.name, c.value])), userAgent, url: final };
+  } finally { chrome.tabs.remove(id).catch(() => {}); }
+}
+
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (!REELM.test(sender?.url ?? "")) return; // only the Reelm pages (via content.js)
-  const job = m?.type === "fetch" ? run(m) : m?.type === "hdr" ? hdr(m) : m?.type === "cors" ? cors(m) : m?.type === "kv" ? kv(m) : null;
+  const job = m?.type === "fetch" ? run(m) : m?.type === "hdr" ? hdr(m) : m?.type === "cors" ? cors(m) : m?.type === "kv" ? kv(m) : m?.type === "webview" ? webview(m) : null;
   if (!job) return;
   job.then((res) => reply({ res }), (e) => reply({ error: String(e.message || e) }));
   return true;

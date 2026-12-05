@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reelm Helper",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Lets the Reelm website play movies: fetches the video sites from your connection and sends the headers they expect.",
   "icons": {
     "128": "icon.png"
@@ -9,7 +9,10 @@
   "permissions": [
     "declarativeNetRequest",
     "storage",
-    "webRequest"
+    "webRequest",
+    "tabs",
+    "cookies",
+    "scripting"
   ],
   "host_permissions": [
     "https://*/*",

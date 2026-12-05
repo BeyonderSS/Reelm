@@ -1,7 +1,7 @@
 // Vega providers (github.com/Zenda-Cross/vega-providers): compiled CommonJS scrapers loaded from jsDelivr and run in the page. The sites send no CORS,
 // so every request goes through the Reelm Helper bridge (1.2+). `f` is injectable so node can test the shims.
 import { score } from "./search-rank.ts";
-import { bridge, helperCors, helperMirror, MIRRORS, mirrorSource, setHeaders } from "./bridge.ts";
+import { bridge, helperCors, helperMirror, helperWebView, MIRRORS, mirrorSource, setHeaders } from "./bridge.ts";
 import { langs } from "./langs.ts";
 import { loadStats, score as reliability } from "./src-rank.ts";
 export type F = (url: string, o?: { headers?: Record<string, string>; probe?: boolean; method?: string; body?: string; vega?: boolean }) => Promise<{ status: number; url: string; headers: Record<string, string>; text: string }>;
@@ -111,7 +111,13 @@ const load = (base: string, p: string, name: string, f: F) => {
     const m: any = { exports: {} };
     // NetMirror's search asks /mobile/search.php, which answers from the Netflix catalog whatever the ott cookie says; Prime and
     // Hotstar titles are at /mobile/pv/ and /mobile/hs/ (Android's VegaSources.patch). ponytail: drop once vega-providers does it.
-    const code = (await r.text()).replace("/mobile/search.php?s=", '/mobile/${prefix?prefix+"/":""}search.php?s=');
+    // NetMirror unlock: its `userver` ad-visit is now behind Cloudflare, so a bare fetch 403s and verify2.php never issues
+    // t_hash_t. Open userver in a real browser first (openWebView) so the challenge clears and the ad click registers, and
+    // widen the ~45 s verify poll. ponytail: a runtime patch of the pinned dist; drop once vega-providers merges this upstream.
+    const code = (await r.text())
+      .replace("/mobile/search.php?s=", '/mobile/${prefix?prefix+"/":""}search.php?s=')
+      .replace("yield axios.get(userverUrl,", "yield(providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0);yield axios.get(userverUrl,")
+      .replace("startTime<45e3", "startTime<75e3");
     new Function("exports", "module", "fetch", code)(m.exports, m, makeFetch(f)); // ponytail: globalThis.fetch inside is the real one (only used for CORS-safe provider caches)
     return m.exports;
   })().catch((e) => { mods.delete(k); throw e; }));
@@ -149,7 +155,14 @@ const context = async (f: F, p = "") => ({ axios: makeAxios(f), cheerio: await i
   getBaseUrl: async (v: string) => ((await (urls ??= makeFetch(f)(URLS).then((r) => r.json()).catch((e) => { urls = undefined; throw e; })))[v]?.url ?? ""),
   // TheIntroDB skip times per episode (1.4-2.7 s per series lookup): off, the player asks TheIntroDB/AniSkip itself
   kvStore: p in MIRRORS ? mirrorKv : (() => { const m = new Map<string, any>([[`${p}_skipTimings`, false]]); return { get: async (k: string) => m.get(k), set: async (k: string, v: any) => void m.set(k, v), delete: async (k: string) => m.delete(k), keys: async () => [...m.keys()], clear: async () => m.clear() }; })(),
-  openWebView: async () => { throw new Error("unsupported"); } });
+  // The Helper opens the url in a background tab so Cloudflare's JS challenge runs in a real browser; the provider
+  // gets the solved page's cookies/UA back. Without a 1.5 Helper this stays unsupported and the provider falls back.
+  openWebView: helperWebView()
+    ? async (url: string, opts?: { waitForCookie?: string; timeoutMs?: number }) => {
+        const r = (await bridge(url, { type: "webview", waitForCookie: opts?.waitForCookie, timeoutMs: opts?.timeoutMs }, (opts?.timeoutMs ?? 25000) + 8000)) as unknown as { data?: string; cookies?: string; cookieMap?: Record<string, string>; userAgent?: string; url?: string };
+        return { data: r.data ?? "", cookies: r.cookies ?? "", cookieMap: r.cookieMap ?? {}, userAgent: r.userAgent ?? "", url: r.url ?? url };
+      }
+    : async () => { throw new Error("unsupported"); } });
 
 /** The mirrors' kvStore, kept in the Helper (its 12 h session token) and shared by all three: one unlock opens them all. */
 const mirrorKv = { get: (k: string) => bridge("", { type: "kv", key: `netmirror:${k}` }) as Promise<any>, set: (k: string, v: any) => bridge("", { type: "kv", key: `netmirror:${k}`, value: v ?? null }).then(() => {}),
