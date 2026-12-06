@@ -52,7 +52,8 @@ class VegaSources @Inject constructor(
     private val api: AccountApi
 ) : StreamSource {
 
-    private val engine = VegaEngine(http.client, { runtimeJs }, { Log.d("Vega", it) }, File(context.noBackupFilesDir, "vega-state.json"))
+    private val engine = VegaEngine(http.client, { runtimeJs }, { Log.d("Vega", it) }, File(context.noBackupFilesDir, "vega-state.json"),
+        webView = { url, opts -> WebViewSolver.solve(context, url, opts) })
     private val runtimeJs by lazy { context.assets.open("vega-runtime.js").bufferedReader().use { it.readText() } }
     @Volatile private var registry: Registry? = null
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -291,7 +292,13 @@ class VegaSources @Inject constructor(
          * primeMirror matched Netflix ids and got playlists with broken audio URIs ("https:///files/…").
          * ponytail: string patch on the compiled provider; drop it once vega-providers searches the ott's own path.
          */
-        fun patch(code: String) = code.replace("/mobile/search.php?s=", "/mobile/\${prefix?prefix+\"/\":\"\"}search.php?s=")
+        // NetMirror unlock: its `userver` ad-visit is now behind Cloudflare, so a bare fetch 403s and verify2.php never issues
+        // t_hash_t. Open userver in a real WebView first (openWebView) so the challenge clears and the ad click registers, and
+        // widen the ~45 s verify poll. ponytail: a runtime patch of the pinned dist; drop once vega-providers merges this upstream.
+        fun patch(code: String) = code
+            .replace("/mobile/search.php?s=", "/mobile/\${prefix?prefix+\"/\":\"\"}search.php?s=")
+            .replace("yield axios.get(userverUrl,", "yield(providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0);yield axios.get(userverUrl,")
+            .replace("startTime<45e3", "startTime<75e3")
 
         /** Only a full commit sha on the official jsDelivr path is accepted; anything else falls back to [DEFAULT]. */
         fun parseRegistry(vega: JsonElement?): Registry? {

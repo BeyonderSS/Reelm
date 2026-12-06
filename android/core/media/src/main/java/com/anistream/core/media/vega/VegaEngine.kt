@@ -47,7 +47,10 @@ class VegaEngine(
     private val runtimeJs: () -> String,
     private val log: (String) -> Unit = {},
     /** kvStore + cookie jar survive restarts here (NetMirror's session token costs a ~35 s ad-verify poll, valid 12 h). */
-    private val stateFile: File? = null
+    private val stateFile: File? = null,
+    /** openWebView: opens a url in a real WebView so Cloudflare clears / the NetMirror ad-visit registers, returns the
+     *  solved page as JSON ({data,cookies,cookieMap,userAgent,url} or {error}). Null → providers get "unsupported". */
+    private val webView: (suspend (url: String, optionsJson: String) -> String)? = null
 ) {
     /** A provider's kvStore value (JSON text), e.g. NetMirror's "t_hash_t_data". */
     fun kv(provider: String, key: String): String? = state.kv[provider]?.get(key)
@@ -191,6 +194,14 @@ class VegaEngine(
                 val url = args[1] as String
                 if (args[0] == "GET" && SHARED.any(url::startsWith)) sharedGet(url, get) else get()
             }.getOrElse { e -> host.fails.incrementAndGet(); buildJsonObject { put("error", "${e.message ?: e::class.simpleName} (${args[1]})") }.toString() }
+        }
+        // openWebView: NetMirror's ad-visit and hubcloud/zeefliz's WAF only pass in a real browser; the host runs a WebView.
+        js.asyncFunction("__host_webview") { args ->
+            val solver = webView ?: return@asyncFunction buildJsonObject { put("error", "openWebView unsupported") }.toString()
+            runCatching {
+                if (host.closed) throw IOException("session closed")
+                solver(args[0] as String, args.getOrNull(1) as? String ?: "{}")
+            }.getOrElse { e -> buildJsonObject { put("error", e.message ?: e::class.simpleName.orEmpty()) }.toString() }
         }
     }
 

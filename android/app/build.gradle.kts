@@ -49,6 +49,11 @@ android {
                 "proguard-rules.pro"
             )
         }
+        debug {
+            // its own id so a debug build installs beside the release app without a signature clash
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
     }
 
     // phone = the existing app; tv = Android TV / Fire TV build launching TvActivity (app/src/tv overlay)

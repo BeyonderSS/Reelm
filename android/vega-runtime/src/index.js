@@ -244,5 +244,12 @@ g.__vegaContext = (userAgent) => ({
     keys: async () => JSON.parse(__host_kv("keys")),
     clear: async () => { __host_kv("clear"); },
   },
-  openWebView: async () => { throw new Error("unsupported"); },
+  // Opens the url in a real WebView (the host) so Cloudflare's JS challenge clears and the NetMirror ad-visit registers;
+  // hands back the solved page's cookies and UA. Unsupported if the host didn't bind __host_webview (e.g. an old build).
+  openWebView: async (url, options) => {
+    if (typeof __host_webview !== "function") throw new Error("unsupported");
+    const r = JSON.parse(await __host_webview(String(url), JSON.stringify(options || {})));
+    if (r && r.error) throw new Error(r.error);
+    return r;
+  },
 });
