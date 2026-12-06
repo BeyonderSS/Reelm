@@ -159,31 +159,40 @@ async function cors({ url }) {
 }
 
 // openWebView (1.5): some steps only pass in a real browser — NetMirror's `userver` ad-visit and the hubcloud/zeefliz
-// Cloudflare WAF both answer "Just a moment…" to a bare fetch. Open the url in a background tab, let Cloudflare clear
-// and any redirect settle, then hand the provider the final page's cookies and UA (the vega-app openWebView contract).
-// The tab is always closed. ponytail: one tab at a time is plenty (an unlock runs ~once per 12 h).
+// Cloudflare WAF both answer "Just a moment…" to a bare fetch. Open the url in a foreground tab (Chrome throttles a
+// background tab, so Cloudflare's JS challenge never runs there), let it clear and any redirect settle, then hand the
+// provider the solved page's cookies and UA (the vega-app openWebView contract). The tab is always closed.
+// ponytail: one tab at a time is plenty (an unlock runs ~once per 12 h).
+const JUST_A_MOMENT = /just a moment|checking your browser|cf-browser-verification|attention required/i;
 async function webview({ url, waitForCookie, timeoutMs = 25000 }) {
   if (!allowed(url, true)) throw new Error("host not allowed");
-  const tab = await chrome.tabs.create({ url, active: false });
+  const back = (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]; // the Reelm tab, to refocus after
+  const tab = await chrome.tabs.create({ url, active: true });
   const id = tab.id;
-  const ready = async () => {
+  const grab = (fn) => chrome.scripting.executeScript({ target: { tabId: id }, func: fn }).then(([r]) => r?.result ?? "", () => "");
+  // Done when the challenge is gone: the named cookie is set, or (no cookie asked) the tab finished loading a page whose
+  // title is no longer Cloudflare's interstitial. Cloudflare reloads the same URL a few times before it clears.
+  const cleared = async () => {
     const t = await chrome.tabs.get(id).catch(() => null);
     if (!t || t.status !== "complete") return null;
     if (waitForCookie) return (await chrome.cookies.get({ url: t.url, name: waitForCookie }).catch(() => null)) ? t : null;
-    return t;
+    const title = await grab(() => document.title);
+    return JUST_A_MOMENT.test(String(title)) ? null : t;
   };
   try {
     const start = Date.now();
     let t = null;
-    while (Date.now() - start < timeoutMs && !(t = await ready())) await new Promise((r) => setTimeout(r, 700));
-    await new Promise((r) => setTimeout(r, 2500)); // let an ad redirect or late cookie land
+    while (Date.now() - start < timeoutMs && !(t = await cleared())) await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 3000)); // let an ad redirect or late cookie land
     t = (await chrome.tabs.get(id).catch(() => null)) || t;
     const final = t?.url || url;
     const all = await chrome.cookies.getAll({ url: final }).catch(() => []);
-    const grab = (fn) => chrome.scripting.executeScript({ target: { tabId: id }, func: fn }).then(([r]) => r?.result ?? "", () => "");
     const [data, userAgent] = await Promise.all([grab(() => document.documentElement.outerHTML), grab(() => navigator.userAgent)]);
     return { data, cookies: all.map((c) => `${c.name}=${c.value}`).join("; "), cookieMap: Object.fromEntries(all.map((c) => [c.name, c.value])), userAgent, url: final };
-  } finally { chrome.tabs.remove(id).catch(() => {}); }
+  } finally {
+    await chrome.tabs.remove(id).catch(() => {});
+    if (back?.id) chrome.tabs.update(back.id, { active: true }).catch(() => {}); // give focus back to Reelm so its verify poll isn't throttled
+  }
 }
 
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
