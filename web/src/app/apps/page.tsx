@@ -143,7 +143,7 @@ const QUICK: Record<Dev, { title: string; body: ReactNode }> = {
       <p className="max-w-[52ch] text-foreground/72">Anime and live TV play right away. Movies and series need Reelm Helper, a small extension you load once.</p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <a className={cn(pill.primary, "font-bold")} href="/reelm-helper.zip" download><Download />Download Reelm Helper</a>
-        <span className="text-sm text-foreground/52">Version 1.4.0. The steps below show where it goes.</span>
+        <span className="text-sm text-foreground/52">Version 1.5.0. The steps below show where it goes.</span>
       </div>
     </>,
   },
@@ -190,7 +190,7 @@ const STEPS: Record<Dev, StepT[]> = {
       art: { kind: "web", illus: <Illus><svg width="88" height="72" viewBox="0 0 24 20" aria-hidden><path d="M1 3a2 2 0 0 1 2-2h6l2 2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z" fill="#F2B45A" /></svg><span className="font-display text-xl font-bold">reelm-helper</span><span className="text-sm text-foreground/55">manifest.json, bg.js, content.js, rules.json, icon.png</span></Illus> } },
     { title: "Turn on Developer mode", body: <>Open <Lbl>chrome://extensions</Lbl> and switch on <Lbl>Developer mode</Lbl> at the top right.</>,
       art: { kind: "web", src: "web-06", alt: "Chrome extensions page with Developer mode on, showing Load unpacked" } },
-    { title: "Load the folder", body: <>Click <Lbl>Load unpacked</Lbl> and pick the <Lbl>reelm-helper</Lbl> folder. Reelm Helper 1.4.0 shows up in the list.</>,
+    { title: "Load the folder", body: <>Click <Lbl>Load unpacked</Lbl> and pick the <Lbl>reelm-helper</Lbl> folder. Reelm Helper 1.5.0 shows up in the list.</>,
       art: { kind: "web", src: "web-07", alt: "The Reelm Helper 1.4.0 card on the extensions page" } },
     { title: "Pin it", body: <>Open its <Lbl>Details</Lbl> and turn on <Lbl>Pin to toolbar</Lbl> so you can see it&apos;s on.</>,
       art: { kind: "web", src: "web-10", alt: "Reelm Helper details with Pin to toolbar switched on" } },
