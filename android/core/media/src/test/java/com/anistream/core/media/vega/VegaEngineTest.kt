@@ -23,6 +23,16 @@ import org.junit.Test
 import java.io.File
 
 class VegaEngineTest {
+    @Test fun `NetMirror patch visits userver once, before the request, on old and new provider code`() {
+        val visit = "openWebView(userverUrl,{timeoutMs:2e4})"
+        val new = VegaSources.patch("try{initialRes=yield axios.get(userverUrl,{a:1})}catch(e){}return yield axios.get(userverUrl,{b:1})")
+        assertEquals(1, new.split(visit).size - 1)
+        assertTrue(new.contains("try{yield(") && new.contains(");initialRes=yield axios.get(userverUrl,{a:1})")) // initialRes stays the request
+        val old = VegaSources.patch("x=`u`;yield axios.get(userverUrl,{c:1});while(Date.now()-startTime<45e3){}")
+        assertEquals(1, old.split(visit).size - 1)
+        assertTrue(old.contains("startTime<75e3"))
+    }
+
     private val client = OkHttpClient.Builder().connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).readTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build() // as MediaHttp
     private val engine = VegaEngine(client, { File("src/main/assets/vega-runtime.js").readText() }, ::println)
 

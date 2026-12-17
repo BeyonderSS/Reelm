@@ -32,7 +32,11 @@ export const makeAxios = (f: F) => {
     if (c.signal?.aborted) throw Object.assign(new Error("canceled"), { code: "ERR_CANCELED" });
     const work = (async () => {
       if (c.maxRedirects === 0) { // probe (no body download, the target may be a video): a changed URL is the redirect
-        const p = await f(url, { ...o, probe: true });
+        // fetch always follows; a redirect to a host the browser can't load (NetMirror's userver 301s to an ad tracker) rejects
+        // with "Failed to fetch". With maxRedirects:0 the provider only wanted that 3xx, so report one. ponytail: a host that is
+        // simply down also reads as a redirect to itself here; the provider's next request fails the same way.
+        const p = await f(url, { ...o, probe: true }).catch((e) => { if (/failed to fetch/i.test(String(e?.message ?? e))) return null; throw e; });
+        if (!p) return { status: 302, url, headers: { location: url }, text: "" };
         if (!same(p.url, url)) return { ...p, status: 302, headers: { ...p.headers, location: p.url }, text: "" };
       }
       return f(url, o);
@@ -103,6 +107,8 @@ export const pickEpisode = (eps: { title: string; link: string }[], e: number) =
 
 // ---- loading ----
 const mods = new Map<string, Promise<any>>();
+const NM_NEW = "try{initialRes=yield axios.get(userverUrl,", NM_OLD = "yield axios.get(userverUrl,",
+  NM_VISIT = "providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0";
 const load = (base: string, p: string, name: string, f: F) => {
   const k = `${base}/${p}/${name}`;
   if (!mods.has(k)) mods.set(k, (async () => {
@@ -111,13 +117,14 @@ const load = (base: string, p: string, name: string, f: F) => {
     const m: any = { exports: {} };
     // NetMirror's search asks /mobile/search.php, which answers from the Netflix catalog whatever the ott cookie says; Prime and
     // Hotstar titles are at /mobile/pv/ and /mobile/hs/ (Android's VegaSources.patch). ponytail: drop once vega-providers does it.
-    // NetMirror unlock: its `userver` ad-visit is now behind Cloudflare, so a bare fetch 403s and verify2.php never issues
-    // t_hash_t. Open userver in a real browser first (openWebView) so the challenge clears and the ad click registers, and
-    // widen the ~45 s verify poll. ponytail: a runtime patch of the pinned dist; drop once vega-providers merges this upstream.
-    const code = (await r.text())
-      .replace("/mobile/search.php?s=", '/mobile/${prefix?prefix+"/":""}search.php?s=')
-      .replace("yield axios.get(userverUrl,", "yield(providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0);yield axios.get(userverUrl,")
-      .replace("startTime<45e3", "startTime<75e3");
+    let code = (await r.text())
+      .replace("/mobile/search.php?s=", '/mobile/${prefix?prefix+"/":""}search.php?s=');
+    // NetMirror's ad click only registers when a real browser visits userver and follows it to the ad page; upstream opens
+    // one only when userver shows a Cloudflare challenge (it 301s now), so a cold unlock never gets past "waiting for your
+    // ads click". Visit it first (the Helper's tab). Pins before 0886f62 have the older code (and a shorter verify poll).
+    // ponytail: drop the old-code branch once the pin is past it, the rest once upstream visits userver unconditionally.
+    code = code.includes(NM_NEW) ? code.replace(NM_NEW, `try{yield(${NM_VISIT});initialRes=yield axios.get(userverUrl,`)
+      : code.replace(NM_OLD, `yield(${NM_VISIT});${NM_OLD}`).replace("startTime<45e3", "startTime<75e3");
     new Function("exports", "module", "fetch", code)(m.exports, m, makeFetch(f)); // ponytail: globalThis.fetch inside is the real one (only used for CORS-safe provider caches)
     return m.exports;
   })().catch((e) => { mods.delete(k); throw e; }));
@@ -159,7 +166,11 @@ const context = async (f: F, p = "") => ({ axios: makeAxios(f), cheerio: await i
   // gets the solved page's cookies/UA back. Without a 1.5 Helper this stays unsupported and the provider falls back.
   openWebView: helperWebView()
     ? async (url: string, opts?: { waitForCookie?: string; timeoutMs?: number }) => {
-        const r = (await bridge(url, { type: "webview", waitForCookie: opts?.waitForCookie, timeoutMs: opts?.timeoutMs }, (opts?.timeoutMs ?? 25000) + 8000)) as unknown as { data?: string; cookies?: string; cookieMap?: Record<string, string>; userAgent?: string; url?: string };
+        // Upstream asks for waitForCookie:"cf_clearance" + 120 s (a person solving a dialog). userver sets that cookie and then
+        // redirects to an ad site, so a cookie check on the final page never matches; the Helper's "no longer Just a moment"
+        // check is what upstream also accepts, and nobody is solving anything, so cap the wait.
+        const timeoutMs = Math.min(opts?.timeoutMs ?? 25000, 45000);
+        const r = (await bridge(url, { type: "webview", timeoutMs }, timeoutMs + 8000)) as unknown as { data?: string; cookies?: string; cookieMap?: Record<string, string>; userAgent?: string; url?: string };
         return { data: r.data ?? "", cookies: r.cookies ?? "", cookieMap: r.cookieMap ?? {}, userAgent: r.userAgent ?? "", url: r.url ?? url };
       }
     : async () => { throw new Error("unsupported"); } });

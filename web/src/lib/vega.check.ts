@@ -15,6 +15,10 @@ assert.equal((await ax.get("https://a.x/page", { maxRedirects: 0 })).data, "<p>h
 assert.equal((await tx(ax.get("https://a.x/404"))).response.status, 404);
 assert.equal((await ax.get("https://a.x/404", { validateStatus: () => true })).status, 404);
 assert.equal((await tx(ax.get("https://a.x/redir", { maxRedirects: 0 }))).response.status, 302);
+// a redirect the browser can't follow (NetMirror's userver 301s to an ad host) rejects "Failed to fetch": with maxRedirects:0 that's the 3xx
+const dead = makeAxios(async (u: string, o: any = {}) => { if (o.probe) throw new Error("Failed to fetch"); return R(200, u, "body"); });
+assert.equal((await dead.get("https://userver.x/?h=1", { maxRedirects: 0, validateStatus: () => true })).status, 302);
+assert.equal((await tx(makeAxios(async () => { throw new Error("helper timeout"); }).get("https://a.x/", { maxRedirects: 0 }))).message, "helper timeout"); // other errors still throw
 // callable forms, params, post body, JSON parsing
 assert.deepEqual((await ax("https://a.x/json")).data, { a: 1 });
 assert.equal((await ax({ url: "https://a.x/p", method: "post", data: { k: 1 }, params: { q: "x y" } })).status, 200);

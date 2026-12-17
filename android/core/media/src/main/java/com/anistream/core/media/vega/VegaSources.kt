@@ -292,13 +292,19 @@ class VegaSources @Inject constructor(
          * primeMirror matched Netflix ids and got playlists with broken audio URIs ("https:///files/…").
          * ponytail: string patch on the compiled provider; drop it once vega-providers searches the ott's own path.
          */
-        // NetMirror unlock: its `userver` ad-visit is now behind Cloudflare, so a bare fetch 403s and verify2.php never issues
-        // t_hash_t. Open userver in a real WebView first (openWebView) so the challenge clears and the ad click registers, and
-        // widen the ~45 s verify poll. ponytail: a runtime patch of the pinned dist; drop once vega-providers merges this upstream.
+        // NetMirror's ad click only registers when a real browser visits userver and follows it to the ad page. Upstream opens
+        // a WebView only when userver shows a Cloudflare challenge (not the case now: it 301s), so a cold unlock polls
+        // "waiting for your ads click" and gives up. Visit it first. Pins before 0886f62 have the older code (and a shorter
+        // verify poll). ponytail: drop the old-code branch once the pin is past it, the rest once upstream visits it always.
+        private const val NM_NEW = "try{initialRes=yield axios.get(userverUrl,"
+        private const val NM_OLD = "yield axios.get(userverUrl,"
+        private const val NM_VISIT = "providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0"
         fun patch(code: String) = code
             .replace("/mobile/search.php?s=", "/mobile/\${prefix?prefix+\"/\":\"\"}search.php?s=")
-            .replace("yield axios.get(userverUrl,", "yield(providerContext&&providerContext.openWebView?providerContext.openWebView(userverUrl,{timeoutMs:2e4}).catch(()=>{}):0);yield axios.get(userverUrl,")
-            .replace("startTime<45e3", "startTime<75e3")
+            .let { c ->
+                if (NM_NEW in c) c.replace(NM_NEW, "try{yield($NM_VISIT);initialRes=yield axios.get(userverUrl,")
+                else c.replace(NM_OLD, "yield($NM_VISIT);$NM_OLD").replace("startTime<45e3", "startTime<75e3")
+            }
 
         /** Only a full commit sha on the official jsDelivr path is accepted; anything else falls back to [DEFAULT]. */
         fun parseRegistry(vega: JsonElement?): Registry? {

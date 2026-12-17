@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -37,8 +36,10 @@ object WebViewSolver {
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun solve(context: Context, url: String, optionsJson: String): String = withContext(Dispatchers.Main) {
         val opts = runCatching { Json.parseToJsonElement(optionsJson).jsonObject }.getOrNull()
-        val waitForCookie = opts?.get("waitForCookie")?.jsonPrimitive?.contentOrNull
-        val timeoutMs = opts?.get("timeoutMs")?.jsonPrimitive?.longOrNull ?: 25000L
+        // Upstream asks for waitForCookie:"cf_clearance" + 120 s (a person solving a dialog). userver sets that cookie and then
+        // redirects to an ad site, so a cookie check on the final page never matches; "no longer Just a moment" is what
+        // upstream also accepts. Nobody solves anything here, so cap the wait to fit the 90 s unlock with its verify poll.
+        val timeoutMs = minOf(opts?.get("timeoutMs")?.jsonPrimitive?.longOrNull ?: 25000L, 45000L)
         val done = CompletableDeferred<String>()
         val web = WebView(context)
         val cookies = CookieManager.getInstance()
@@ -62,21 +63,19 @@ object WebViewSolver {
                 // Cloudflare reloads the same url a few times before it clears; recheck a moment after each load settles.
                 view.postDelayed({
                     if (done.isCompleted) return@postDelayed
-                    if (waitForCookie != null) {
-                        if ((cookies.getCookie(view.url ?: finishedUrl) ?: "").contains("$waitForCookie=")) harvest(view)
-                    } else {
-                        view.evaluateJavascript("document.title") { t -> if (!JUST_A_MOMENT.containsMatchIn(t ?: "")) harvest(view) }
-                    }
+                    view.evaluateJavascript("document.title") { t -> if (!JUST_A_MOMENT.containsMatchIn(t ?: "")) harvest(view) }
                 }, 2500)
             }
         }
-        web.loadUrl(url)
-        // On timeout still hand back the cookies we have: the ad-visit may already have registered server-side.
-        val out = withTimeoutOrNull(timeoutMs + 8000) { done.await() }
-            ?: result(web.url ?: url, cookies.getCookie(web.url ?: url) ?: "", "", web.settings.userAgentString)
-        cookies.flush()
-        web.stopLoading()
-        web.destroy()
-        out
+        try {
+            web.loadUrl(url)
+            // On timeout still hand back the cookies we have: the ad-visit may already have registered server-side.
+            withTimeoutOrNull(timeoutMs + 8000) { done.await() }
+                ?: result(web.url ?: url, cookies.getCookie(web.url ?: url) ?: "", "", web.settings.userAgentString)
+        } finally { // also when the caller's unlock budget cancels us, or the WebView leaks
+            cookies.flush()
+            web.stopLoading()
+            web.destroy()
+        }
     }
 }
