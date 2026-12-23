@@ -158,19 +158,31 @@ export type Stage = "load" | "search" | "meta" | "episodes" | "stream" | "done";
 const URLS = "https://raw.githubusercontent.com/Zenda-Cross/vega-providers/refs/heads/main/urls.json";
 let urls: Promise<Record<string, { url: string }>> | undefined;
 /** What the Vega app hands every provider (vega-app sandboxWorker.ts): getBaseUrl too (dramacool asks it first). */
-const context = async (f: F, p = "") => ({ axios: makeAxios(f), cheerio: await import("cheerio"), commonHeaders: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+/** One visible tab per host at a time, and none again for 2 min: upstream bundles NetMirror's unlock into each of a mirror's
+ *  files (4 per mirror, each with its own single-flight), so one mirror open could otherwise pop several ad tabs at once. */
+const visits = new Map<string, { p: Promise<any>; at: number }>();
+export const oneVisit = <T,>(key: string, run: () => Promise<T>, now = Date.now()): Promise<T> => {
+  const v = visits.get(key);
+  if (v && now - v.at < 120000) return v.p;
+  const p = run();
+  visits.set(key, { p, at: now });
+  return p;
+};
+// `visible`: only when the user chose a mirror (its rows, title or play). The background source search, which runs for any
+// title, never opens a tab: providers meeting Cloudflare there just fail that source instead of popping a page at the viewer.
+const context = async (f: F, p = "", visible = false) => ({ axios: makeAxios(f), cheerio: await import("cheerio"), commonHeaders: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
   getBaseUrl: async (v: string) => ((await (urls ??= makeFetch(f)(URLS).then((r) => r.json()).catch((e) => { urls = undefined; throw e; })))[v]?.url ?? ""),
   // TheIntroDB skip times per episode (1.4-2.7 s per series lookup): off, the player asks TheIntroDB/AniSkip itself
   kvStore: p in MIRRORS ? mirrorKv : (() => { const m = new Map<string, any>([[`${p}_skipTimings`, false]]); return { get: async (k: string) => m.get(k), set: async (k: string, v: any) => void m.set(k, v), delete: async (k: string) => m.delete(k), keys: async () => [...m.keys()], clear: async () => m.clear() }; })(),
   // The Helper opens the url in a background tab so Cloudflare's JS challenge runs in a real browser; the provider
   // gets the solved page's cookies/UA back. Without a 1.5 Helper this stays unsupported and the provider falls back.
-  openWebView: helperWebView()
+  openWebView: visible && helperWebView()
     ? async (url: string, opts?: { waitForCookie?: string; timeoutMs?: number }) => {
         // Upstream asks for waitForCookie:"cf_clearance" + 120 s (a person solving a dialog). userver sets that cookie and then
         // redirects to an ad site, so a cookie check on the final page never matches; the Helper's "no longer Just a moment"
         // check is what upstream also accepts, and nobody is solving anything, so cap the wait.
         const timeoutMs = Math.min(opts?.timeoutMs ?? 25000, 45000);
-        const r = (await bridge(url, { type: "webview", timeoutMs }, timeoutMs + 8000)) as unknown as { data?: string; cookies?: string; cookieMap?: Record<string, string>; userAgent?: string; url?: string };
+        const r = (await oneVisit(new URL(url).host, () => bridge(url, { type: "webview", timeoutMs }, timeoutMs + 8000))) as unknown as { data?: string; cookies?: string; cookieMap?: Record<string, string>; userAgent?: string; url?: string };
         return { data: r.data ?? "", cookies: r.cookies ?? "", cookieMap: r.cookieMap ?? {}, userAgent: r.userAgent ?? "", url: r.url ?? url };
       }
     : async () => { throw new Error("unsupported"); } });
@@ -312,7 +324,9 @@ export async function fanOut<T>(ps: string[], one: (p: string) => Promise<T[]>, 
 /** Every title provider, most reliable first, 5 at a time (2 once there's enough), each up to 45 s, all within 60 s. `on` gets each file as soon as it's verified. */
 export async function streams(title: string, year: number, type: "movie" | "series", season: number, episode: number, f: F = vf, on: (x: Awaited<ReturnType<typeof resolve>>) => void = () => {}, own?: string) {
   const reg = await registry(), kinds = await manifestTypes(reg.base), r = { title, year, type, season, episode }, stats = loadStats(), br = breakers(), now = Date.now();
-  const ps = order(reg.enabled.filter((p) => !webSkip(p) && p !== own && !OFF_TITLE.includes(kindOf(p, kinds[p])) && !(type === "movie" && SERIES_ONLY.includes(p)) && !tripped(br[p], now)), (p) => reliability(stats[NAMES[p] ?? p], now));
+  // without a session a mirror can only poll NetMirror for ~10 s and find nothing (it may not open a tab here): skip it
+  const d = helperMirror() ? await mirrorKv.get("t_hash_t_data").catch(() => null) : null, unlocked = !!d?.ts && now - d.ts < 12 * 36e5;
+  const ps = order(reg.enabled.filter((p) => !webSkip(p) && (unlocked || !(p in MIRRORS)) && p !== own && !OFF_TITLE.includes(kindOf(p, kinds[p])) && !(type === "movie" && SERIES_ONLY.includes(p)) && !tripped(br[p], now)), (p) => reliability(stats[NAMES[p] ?? p], now));
   const t0 = Date.now(), all: VegaFile[] = [], add = (x: VegaFile) => { if (Date.now() - t0 < 60000) { all.push(x); on([x]); } };
   const one = async (p: string) => {
     // the provider's own fetches, so a search whose requests failed can be told from one that found nothing
@@ -367,7 +381,7 @@ export type MirrorPost = { title: string; link: string; image?: string };
 /** A mirror's catalog rows: each filter's posts (20 titles, no paging) asked in turn, so its home page is fetched once; empty rows and
  *  rows listing the same titles as an earlier one are dropped (Netflix answers two filters with one list). Cold, it unlocks first (~40 s). */
 export const mirrorRows = (p: string) => remember(`rows|${p}`, true, async () => {
-  const reg = await registry(), ctx = await context(jf, p), [cat, posts] = await Promise.all(["catalog", "posts"].map((n) => load(reg.base, p, n, jf)));
+  const reg = await registry(), ctx = await context(jf, p, true), [cat, posts] = await Promise.all(["catalog", "posts"].map((n) => load(reg.base, p, n, jf)));
   const out: { title: string; items: MirrorPost[] }[] = [], seen = new Set<string>();
   for (const c of cat.catalog as { title: string; filter: string }[]) {
     const items = ((await posts.getPosts({ filter: c.filter, page: 1, providerValue: p, signal: new AbortController().signal, providerContext: ctx }).catch(() => [])) ?? []) as MirrorPost[];
@@ -378,7 +392,7 @@ export const mirrorRows = (p: string) => remember(`rows|${p}`, true, async () =>
 });
 /** A mirror title's meta (title, synopsis, image, type, tags, cast, linkList), plus each season's episode count. */
 export async function mirrorMeta(p: string, link: string) {
-  const reg = await registry(), ctx = await context(jf, p), [meta, eps] = await Promise.all(["meta", "episodes"].map((n) => load(reg.base, p, n, jf)));
+  const reg = await registry(), ctx = await context(jf, p, true), [meta, eps] = await Promise.all(["meta", "episodes"].map((n) => load(reg.base, p, n, jf)));
   const m: any = await remember(`${reg.base}|${p}|meta|${link}`, true, () => meta.getMeta({ link, provider: p, providerContext: ctx }));
   const counts = await Promise.all(((m?.linkList ?? []) as Link[]).map((l) => (l.episodesLink ? eps.getEpisodes({ url: l.episodesLink, providerContext: ctx }).then((e: unknown[]) => e?.length ?? 0, () => 0) : 0)));
   return { ...m, counts };
@@ -386,20 +400,5 @@ export async function mirrorMeta(p: string, link: string) {
 /** A mirror title's own streams, straight from its link (no title search). Each file goes to `on` as soon as it's verified. */
 export async function mirrorStreams(p: string, link: string, title: string, type: "movie" | "series", season: number, episode: number, on: (x: VegaFile[]) => void = () => {}) {
   const reg = await registry();
-  return tmo(resolve(reg.base, p, { title, year: 0, type, season, episode, link }, await context(jf, p), jf, undefined, (x) => on([x])), 90000);
-}
-/** Earn the mirrors' session (12 h) in the background when it's missing or older than 11 h, so most plays skip the ~40 s wait (Android's prewarm). */
-let warming = false;
-export async function prewarm() {
-  if (warming || !helperMirror()) return;
-  warming = true;
-  try {
-    const d = await mirrorKv.get("t_hash_t_data");
-    if (d?.ts && Date.now() - d.ts < 11 * 36e5) return;
-    const reg = await registry(), p = Object.keys(MIRRORS).find((x) => reg.enabled.includes(x));
-    if (!p) return;
-    const t0 = Date.now(), posts = await load(reg.base, p, "posts", jf);
-    await posts.getSearchPosts({ searchQuery: "Red Notice", page: 1, providerValue: p, signal: new AbortController().signal, providerContext: await context(jf, p) });
-    console.debug(`[vega] mirror pre-warm: ${(await mirrorKv.get("t_hash_t_data"))?.ts > t0 ? "unlocked" : "still locked"} in ${Date.now() - t0} ms`);
-  } catch {} finally { warming = false; }
+  return tmo(resolve(reg.base, p, { title, year: 0, type, season, episode, link }, await context(jf, p, true), jf, undefined, (x) => on([x])), 90000);
 }

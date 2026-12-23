@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { makeAxios, makeFetch, pickSeason, pickQualities, pickEpisode, NOT_MEDIA, TRIAL, kindOf, casesFor, checkProvider, order, enough, tripped, nextBreaker, fanOut, remember, seriesYear } from "./vega.ts";
+import { oneVisit, makeAxios, makeFetch, pickSeason, pickQualities, pickEpisode, NOT_MEDIA, TRIAL, kindOf, casesFor, checkProvider, order, enough, tripped, nextBreaker, fanOut, remember, seriesYear } from "./vega.ts";
 assert.ok(NOT_MEDIA.test("https://x.y/config-ab12.json") && !NOT_MEDIA.test("https://x.y/f.mkv?t=1") && !NOT_MEDIA.test("https://pixeldrain.com/api/file/abc"));
 assert.ok(TRIAL.test("Gangs of Wasseypur - Hindi - 1080p - preview") && !TRIAL.test("Gangs of Wasseypur - Hindi - 1080p") && !TRIAL.test("Dhurandhar - Hindi, Tamil, Telugu - 720p")); // castle trial clips
 const R = (status: number, url: string, text = "", headers = {}) => ({ status, url, text, headers });
@@ -87,3 +87,11 @@ assert.equal(nextBreaker(e, false, 0), undefined); // a working search resets it
 assert.ok(!seriesYear("Download Squid Game: The Challenge (2023) Season 1 [S01]", 2021, 1)); // another show
 assert.ok(seriesYear("Download Squid Game – Season 2 (2024) Multi Audio", 2021, 2) && seriesYear("Squid Game (Season 1) Dual Audio", 2021, 1) && seriesYear("Squid Game S01 2021", 2021, 1) && seriesYear("X 2023", 0, 1));
 assert.ok(seriesYear("Panchayat (Season 01-03) 2024 Complete Amazon Prime WEB-Series", 2020, 1) && !seriesYear("Panchayat (Season 1) 2025", 2020, 1)); // a pack carries its latest season's year
+
+// one visible tab per host at a time and none again for 2 min: concurrent and repeated unlocks share the first visit
+{ let runs = 0; const run = async () => ++runs, t = 1_000_000;
+  const [a, b] = await Promise.all([oneVisit("userver.x", run, t), oneVisit("userver.x", run, t + 50)]);
+  assert.equal(runs, 1); assert.equal(a, b);
+  await oneVisit("userver.x", run, t + 119_000); assert.equal(runs, 1);
+  await oneVisit("other.x", run, t + 100); assert.equal(runs, 2);
+  await oneVisit("userver.x", run, t + 121_000); assert.equal(runs, 3); }

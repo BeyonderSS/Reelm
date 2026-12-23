@@ -199,7 +199,7 @@ export default function HomePage() {
   // Mirror mode: the chip leads the filters with Helper 1.4+ (hidden otherwise); picking a service swaps Home to its rows
   const [canMirror, setCanMirror] = useState(false), [mOpen, setMOpen] = useState(false), [mirror, setMirror] = useState(""), [tries, setTries] = useState(0);
   const exitMirror = () => { setMirror(""); setMOpen(false); };
-  useEffect(() => { if (helperMirror()) { setCanMirror(true); import("@/lib/vega").then((v) => v.prewarm()); } }, []);
+  useEffect(() => { if (helperMirror()) setCanMirror(true); }, []);
   const k = s.profile?.kids;
   const is = (x: Filter) => f === "all" || f === x;
   // Indian rows lead for viewers in India or who chose an Indian audio language; otherwise they follow the Cinemeta rows
