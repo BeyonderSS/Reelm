@@ -208,6 +208,11 @@ async function hlsReady(url: string, hd: Record<string, string>, f: F) {
   return true;
 }
 
+/** Anime HLS straight from the viewer's browser (Helper 1.3+): the anime host now answers our Worker with a Cloudflare block,
+ *  and a browser only with its own site's Origin, which the Helper sets on Reelm's requests. False: use the Worker proxy. */
+export const animeDirect = (master: string, referer: string): Promise<boolean> =>
+  helperCors() && referer ? hlsReady(master, { referer, origin: new URL(referer).origin }, vf).catch(() => false) : Promise.resolve(false);
+
 /** One provider, one title: search, meta, (episodes), stream, then probe each file the way a <video> asks. `at` reports each stage reached. */
 async function resolve(base: string, p: string, r: Req, ctx: any, f: F, at: (s: Stage) => void = () => {}, onFile: (x: VegaFile) => void = () => {}, cache = true) {
   const { year, type, season, episode } = r, q = r.title.replace(/\s+(s\d{1,2}|season \d{1,2})\s*$/i, "").trim();

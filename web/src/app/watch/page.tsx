@@ -204,7 +204,8 @@ function Player() {
         }
         const r = await get(`anime/stream?ep=${p.epId}&lang=${p.lang ?? "sub"}`);
         if (r.malId) get(`aniskip?mal=${r.malId}&ep=${p.ep}`).then((d) => live && setSkips(toSkips(d))).catch(() => {});
-        return [[{ src: proxied(r.master, r.referer), hls: true, label: "Auto" }], r.subtitles.map((x: Sub) => ({ ...x, url: proxied(x.url, r.referer) }))] as const;
+        const direct = await (await import("@/lib/vega")).animeDirect(r.master, r.referer), via = (u: string) => (direct ? u : proxied(u, r.referer));
+        return [[{ src: via(r.master), hls: true, label: "Auto" }], r.subtitles.map((x: Sub) => ({ ...x, url: via(x.url) }))] as const;
       }
       if (p.id.startsWith("nm:") && !ms) { // a mirror-mode title without Helper 1.4: the same title by name, keeping the resume point
         const id = await unmirror(p.title || mirrorTitle(p.id), p.type, p.year);
