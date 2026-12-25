@@ -97,7 +97,7 @@ Bodies and responses pass through unchanged from `https://rtc.live.cloudflare.co
 
 ## Telemetry (signed-in clients)
 - `POST /v1/telemetry` `{events:[{kind, detail}], profileId?, platform?:"phone"|"tv"|"web", appVersion?, helper?}` → `204`.
-  `kind` ∈ `play`, `play_error`, `crash`, `source_used`, `heartbeat`, `search_empty`, `update_offered`, `update_installed`.
+  `kind` ∈ `rec_shown` (`{row, items}`), `rec_click` (`{row, item, rank}`), `play`, `play_error`, `crash`, `source_used`, `heartbeat`, `search_empty`, `update_offered`, `update_installed`.
   `detail` is an object ≤ 4000 chars JSON (title, key, kind, episode, source, host, quality, codec, error, ttff ms, position/duration s, query, trace).
   At most 20 events per call and 30 per user per minute (`429` beyond). Clients batch and flush every 60 s; `heartbeat` = one per minute of playback.
 - The server also logs its own events (register, login, login_failed, logout, active (once a day), profile_*, history_push {count},
@@ -116,6 +116,8 @@ Bodies and responses pass through unchanged from `https://rtc.live.cloudflare.co
   history (tombstones too) is excluded; `hide` kinds are dropped; kids profiles only get titles a kids profile has watched; profiles
   without `mature` lose titles matching the MaturePolicy adult-title list. `Cache-Control: private, max-age=300`.
   Clients blend by `confidence` (few co-viewers → lean on their own rows / popular).
+- Keys whose history rows carry the same IMDb id count as one title (`rec_alias`, rebuilt first; clients' keys are unchanged).
+- Offline score: `npm run recs:eval` (`scripts/recs-eval.mjs`).
 - Model, rebuilt nightly (cron `17 3 * * *`) and by `POST /v1/admin/recs/rebuild` (admin) → `{items, related, popular, ms}` (logs `recs_rebuild`):
   history rows (non-deleted, canonical keys, last 365 days, each profile's latest 200), weight `0.3 + 0.7·completion`;
   `related(item, other)` = `Σ_p w_pi·w_pj / sqrt(n_i·n_j)` over profiles that watched both, needs ≥2 co-viewers, top 30 per item;

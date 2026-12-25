@@ -24,7 +24,7 @@ const TITLES: Record<string, string> = {
 // web-style wire payload, incl. per-viewer progress that must not leak into recs
 const payload = (k: string) => k.startsWith("anime:")
   ? { kind: "anime", id: k.slice(6), slug: k.slice(6), title: TITLES[k], poster: `https://img/${k}.jpg`, episode: 3, progress: 0.9 }
-  : { kind: "media", slug: k.slice(6), mediaId: `tt${k.length}`, title: TITLES[k], type: k.split(":")[1], poster: `https://img/${k}.jpg`, progress: 0.9, eps: { s1e1: { p: 1 } } };
+  : { kind: "media", slug: k.slice(6), mediaId: `tt${Object.keys(TITLES).indexOf(k) + 1}`, title: TITLES[k], type: k.split(":")[1], poster: `https://img/${k}.jpg`, progress: 0.9, eps: { s1e1: { p: 1 } } };
 const watch = (u: { token: string }, pid: string, keys: string[]) => call(`/v1/profiles/${pid}/history`, {
   method: "PUT", token: u.token,
   json: { entries: keys.map((key, i) => ({ key, payload: payload(key), position: 900, duration: 1000, updatedAt: Date.now() - i * 3_600_000, deleted: false })) },
@@ -102,6 +102,31 @@ describe("recs", () => {
 
     expect((await call(`/v1/recs?profile=${me.pid}`, { token: fam.token })).status).toBe(404);
     expect((await call(`/v1/recs?profile=${me.pid}`)).status).toBe(401);
+  });
+
+  it("merges keys that share an IMDb id and takes rec events", async () => {
+    const put = (u: { token: string; pid: string }, entries: [string, string][]) => call(`/v1/profiles/${u.pid}/history`, {
+      method: "PUT", token: u.token,
+      json: { entries: entries.map(([key, mediaId], i) => ({ key, payload: { kind: "media", mediaId, title: key }, position: 900, duration: 1000, updatedAt: Date.now() - i, deleted: false })) },
+    });
+    const users = await Promise.all(Array.from({ length: 3 }, signup));
+    const a = "media:movie:dune", b = "media:movie:duneparttwo", other = "media:movie:arrival";
+    await put(users[0], [[a, "tt900"], [other, "tt901"]]);
+    await put(users[1], [[b, "tt900:s1e1"], [other, "tt901"]]);
+    await put(users[2], [[b, "tt900"]]);
+    // a remake under one title: two ids, so never merged
+    await put(users[0], [["media:movie:remake", "tt902"], ["media:movie:other2", "tt903"]]);
+    await put(users[1], [["media:movie:remake", "tt903"]]);
+    await rebuildRecs(env as any);
+    const alias = (await DB.prepare("SELECT * FROM rec_alias WHERE key GLOB 'media:movie:*'").all()).results;
+    expect(alias).toEqual([{ key: b, item: a }]);
+    expect(await DB.prepare("SELECT n FROM related WHERE item = ? AND other = ?").bind(other, a).first("n")).toBe(2);
+    // watched under the other key: not recommended again
+    const r = await j(await call(`/v1/recs?profile=${users[2].pid}`, { token: users[2].token }));
+    expect(r.items.map((x: any) => x.item)).not.toContain(a);
+    expect(r.items.map((x: any) => x.item)).toContain(other);
+    const ev = await call("/v1/telemetry", { method: "POST", token: users[2].token, json: { profileId: users[2].pid, events: [{ kind: "rec_shown", detail: {} }, { kind: "rec_click", detail: {} }] } });
+    expect(ev.status).toBe(204);
   });
 
   it("rebuilds 2,000 profiles x 50 titles", { timeout: 300_000 }, async () => {
