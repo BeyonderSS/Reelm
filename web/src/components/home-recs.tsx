@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { kidsOk, Rail } from "@/components/app";
 import { getFavs, recSeeds, reelm, toPlay, type CardData } from "@/lib/core";
 import type { ServerRec } from "@/lib/recs-rank";
 import { useSession } from "@/lib/session";
+import { track } from "@/lib/telemetry";
 
 type Rec = CardData & { by?: string[] };
 type Srv = { items: ServerRec[]; popular: (ServerRec & { viewers: number })[]; confidence: number };
@@ -33,6 +34,22 @@ function body(pid: string) {
   const seeds = [...b.seeds.map((s) => (ids.has(s.id) ? { ...s, weight: s.weight * 1.5 } : s)), ...favs.filter((f) => !b.seeds.some((s) => s.id === f.id))]
     .sort((x, y) => y.weight - x.weight).slice(0, 24);
   return { seeds, seen: [...b.seen, ...ids], seenTitles: [...b.seenTitles, ...favs.map((f) => f.title)] };
+}
+
+const sent = new Set<string>(); // one rec_shown per distinct row per page load
+function Tracked({ row, items, children }: { row: string; items: CardData[]; children: ReactNode }) {
+  const ids = items.map((c) => c.href).join("\n");
+  useEffect(() => {
+    if (!ids || sent.has(`${row}\n${ids}`)) return;
+    sent.add(`${row}\n${ids}`);
+    track("rec_shown", { row, items: ids.split("\n").slice(0, 20) });
+  }, [row, ids]);
+  return (
+    <div onClickCapture={(e) => {
+      const href = (e.target as Element).closest("a")?.getAttribute("href"), rank = items.findIndex((c) => c.href === href);
+      if (rank >= 0) track("rec_click", { row, item: href, rank });
+    }}>{children}</div>
+  );
 }
 
 /** "Top picks for you" plus up to two "Because you watched X" rows, cached per profile until history changes or 6 h pass. */
@@ -76,11 +93,15 @@ export function HomeRecs() {
     rest.forEach((c) => used.add(c.href));
     because.push({ t, items: rest });
   }
+  const rows: [string, string, CardData[]][] = [
+    ["top", "Top picks for you", top],
+    ["popular", "Popular on Reelm", pop && pop.pid === p?.id ? pop.items.filter((c) => kidsOk(c, p?.kids, p)) : []],
+    ...because.map((b) => ["because", `Because you watched ${b.t}`, b.items] as [string, string, CardData[]]),
+  ];
+  // what was offered and what got picked, so a ranking change can be judged (server/scripts/recs-eval.mjs)
   return (
     <>
-      <Rail title="Top picks for you" items={top} />
-      {pop && pop.pid === p?.id && <Rail title="Popular on Reelm" items={pop.items.filter((c) => kidsOk(c, p?.kids, p))} />}
-      {because.map((b) => <Rail key={b.t} title={`Because you watched ${b.t}`} items={b.items} />)}
+      {rows.map(([row, title, list]) => <Tracked key={title} row={row} items={list}><Rail title={title} items={list} /></Tracked>)}
     </>
   );
 }

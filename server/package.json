@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "vitest run"
+    "test": "vitest run",
+    "recs:eval": "node scripts/recs-eval.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.23.0",

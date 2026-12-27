@@ -23,3 +23,6 @@ release/
 # Internal session notes
 PROJECT_HANDOFF.md
 .vercel
+
+# Exported watch history (personal data)
+server/recs-data/

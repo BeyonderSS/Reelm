@@ -1,7 +1,7 @@
 import { API, loadSession } from "./core";
 
 /** Admin telemetry (POST /v1/telemetry): batched, flushed every 60 s and on page hide, signed-in users only. */
-type Ev = { kind: "play" | "play_error" | "source_used" | "heartbeat" | "search_empty"; detail: Record<string, unknown> };
+type Ev = { kind: "rec_shown" | "rec_click" | "play" | "play_error" | "source_used" | "heartbeat" | "search_empty"; detail: Record<string, unknown> };
 const queue: Ev[] = [];
 let timer: ReturnType<typeof setInterval> | undefined;
 
