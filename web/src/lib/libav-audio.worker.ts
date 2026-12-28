@@ -12,6 +12,13 @@ declare const LibAV: any;
 // ponytail: 2 MB blocks, 6 in flight: ~45 s to start with 8 MB blocks on Pixeldrain (1.5-2 s to first byte, then 2-3
 // MB/s), and more parallel requests keep the sequential rate. Tune if a host throttles connections.
 const BLOCK = 2 << 20, AHEAD_BLOCKS = 6, JUMP = 256 << 10; // bytes per Range request (libav asks for 32 KB at a time), blocks fetched ahead, bytes read at a jump
+// retried with backoff (0.5, 1, 2 s): the media worker serving these reads may be restarting, which takes a second or two
+async function get(url: string, a: number, b: number) {
+  for (let k = 0; ; k++) {
+    try { return await fetch(url, { headers: { Range: `bytes=${a}-${b}` } }); }
+    catch (e) { if (k === 3) throw e; await new Promise((ok) => setTimeout(ok, 500 << k)); }
+  }
+}
 let want = 0, seek: { t: number; id: number } | null = null, id = 0, wake = () => {};
 
 onmessage = ({ data: m }) => {
@@ -33,7 +40,7 @@ async function run(url: string, track?: number, probe = false) {
   const blocks = new Map<number, Promise<Uint8Array>>();
   const block = (i: number) => {
     if (!blocks.has(i) && i * BLOCK < size) {
-      blocks.set(i, fetch(url, { headers: { Range: `bytes=${i * BLOCK}-${Math.min(size, (i + 1) * BLOCK) - 1}` } })
+      blocks.set(i, get(url, i * BLOCK, Math.min(size, (i + 1) * BLOCK) - 1)
         .then(async (r) => { if (r.status !== 206) throw new Error(`HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }));
       blocks.get(i)!.catch((e) => { blocks.delete(i); postMessage({ type: "warn", message: `block ${i}: ${e?.message ?? e}` }); });
       if (blocks.size > AHEAD_BLOCKS + 2) blocks.delete(blocks.keys().next().value!);
@@ -48,7 +55,7 @@ async function run(url: string, track?: number, probe = false) {
     const i = Math.floor(pos / BLOCK);
     if (pos !== next && !blocks.has(i)) {
       const end = Math.min(size, pos + Math.max(len, JUMP));
-      const r = await fetch(url, { headers: { Range: `bytes=${pos}-${end - 1}` } });
+      const r = await get(url, pos, end - 1);
       if (r.status !== 206) throw new Error(`HTTP ${r.status}`);
       next = end;
       return av.ff_block_reader_dev_send(name, pos, new Uint8Array(await r.arrayBuffer()));

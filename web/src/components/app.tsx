@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { motion } from "motion/react";
+import { registerMediaSw } from "@/lib/media-sw";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { X, Search, Tv, Library, CalendarDays, Home, Play, Heart, ChevronLeft, ChevronRight, Star, Users, Popcorn, LogOut, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -64,6 +65,7 @@ const useChrome = () => { const path = usePathname(), { s } = useSession(); retu
 const active = (path: string, h: string) => (h === "/" ? path === "/" : path.startsWith(h));
 
 export function Nav() {
+  useEffect(registerMediaSw, []);
   const { path, s, show } = useChrome();
   const { set, setHide } = useSession(), router = useRouter();
   const [solid, setSolid] = useState(false), [q, setQ] = useState(""), [open, setOpen] = useState(false), [menu, setMenu] = useState(false), [code, setCode] = useState("");

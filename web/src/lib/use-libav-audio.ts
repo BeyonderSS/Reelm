@@ -22,13 +22,21 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
     let anchor: { ctx: number; media: number } | null = null, timer = 0, dead = false, got = false; // got: current seek delivered audio
     const stats = { codec: "", samples: 0, drift: 0, reanchors: 0, scheduled: 0, startMs: 0, lastChunk: 0 }; // startMs: seek/open → first sound
     let asked = performance.now(), head = v.currentTime, lastChunkAt = 0; // head: end of the newest decoded audio
-    let graph: Graph | undefined;
+    let graph: Graph | undefined, gone = false, retry = 0; const restarts: number[] = [];
     const say = (m: string) => { setNote(m); setTimeout(() => setNote(""), 5000); };
     const stopAll = () => { for (const c of queue) { c.node?.stop(); c.node = undefined; } anchor = null; };
     const volume = () => gain && (gain.gain.value = v.muted ? 0 : v.volume);
     const fail = (e: unknown) => {
       if (dead) return;
-      console.warn("[libav audio]", e); stop(); say("Couldn't decode this audio");
+      console.warn("[libav audio]", e); stop();
+      // a network error (the media worker restarting, a dropped connection): a fresh decoder at the playhead, 3 tries a minute
+      const now = performance.now(), recent = restarts.filter((t) => now - t < 60_000);
+      if (/fetch|network|HTTP 5/i.test(String(e)) && recent.length < 3) {
+        restarts.splice(0, restarts.length, ...recent, now);
+        retry = window.setTimeout(() => { if (gone) return; dead = false; queue = []; anchor = null; got = false; asked = performance.now(); head = v.currentTime; start(); }, 2000);
+        return;
+      }
+      say("Couldn't decode this audio");
     };
 
     const pump = () => {
@@ -46,6 +54,9 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
       // chunks are skipped below while the worker races ahead. 30 s safety net in case a seek truly hangs.
       const idle = performance.now() - (got ? lastChunkAt : asked);
       if (head < now - 2 && (idle > (got ? 6000 : 30000) || head < now - 20)) return jump(now + 5);
+      // the element's own track is audible (a picked track, or a plain file on an element already wired to us): it stays on
+      // until 3 s of ours are decoded, so the handover has no gap. Dolby files' own sound is silence: no reason to wait.
+      if (!dolby && (!graph || graph.mute.gain.value) && head < now + 3) return;
       const lat = ctx.baseLatency + (ctx.outputLatency || 0);
       if (anchor) {
         stats.drift = now - (anchor.media + ctx.currentTime - anchor.ctx); // video clock vs audio clock
@@ -115,7 +126,7 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
     // ...or this element already went through Web Audio once: its own sound is zeros from then on (no CORS on file hosts),
     // so going back to the first track must keep decoding it here, or it plays silent
     if (dolby || track !== undefined || (v as El).reelmGraph) start();
-    return () => { if (w && !dead) stop(); };
+    return () => { gone = true; clearTimeout(retry); if (w && !dead) stop(); };
   }, [url, dolby, key, track]); // eslint-disable-line react-hooks/exhaustive-deps
   return note;
 }

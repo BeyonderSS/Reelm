@@ -15,7 +15,8 @@ import { setRemoteHere, useHub, type Now } from "@/lib/hub";
 import { frac } from "@/lib/eps";
 import { get, getHistory, epKey, loadSession, roomWire, mirrorTitle, playKey, proxied, reelm, saveProgress, syncHistory, toPlay, unmirror, WS, type Play as P } from "@/lib/core";
 import { track } from "@/lib/telemetry";
-import { helperMirror, helperVega, helperVersion, mirrorOf, mirrorSource } from "@/lib/bridge";
+import { allowRead, helperMirror, helperVega, helperVersion, mirrorOf, mirrorSource } from "@/lib/bridge";
+import { mediaUrl } from "@/lib/media-sw";
 import { bitrate, dv, getBandwidth, getPin, jsAudio, pickStream, risky, saveBandwidth, setPin } from "@/lib/pick-stream";
 import { fallbackOrder, langRank, loadStats, noSeek, provider, qualities, recordStat, slowStart } from "@/lib/src-rank";
 import { useApi, useSession } from "@/lib/session";
@@ -31,6 +32,24 @@ type Skip = { s: number; e: number; type: string };
 
 // remembered audio language, ISO 639-1 ("hi"); older builds stored the track's 639-2 tag ("hin")
 const LANG_KEY = "reelm.audioLang";
+// where a source's element and audio decoder read it from: the media worker when it can share one download, chosen once
+// per address so a playing element never reloads (sources[] keeps the real address for rooms, the TV and telemetry)
+/** The media worker restarted (browser update, memory pressure) and cut its stream: the same address wakes a fresh one.
+ * Reloads it in place, at most once per 10 s, instead of falling over to another source. */
+function revive(v: HTMLVideoElement, at: number) {
+  const d = v.dataset;
+  if (!v.currentSrc.includes("/media/f?") || Date.now() - +(d.revived ?? 0) < 10_000) return false;
+  d.revived = String(Date.now()); const t = v.currentTime || at;
+  console.debug(`[stream] media worker stream broke at ${t.toFixed(0)} s: reloading it`);
+  v.load(); v.currentTime = t;
+  return true;
+}
+const via = new Map<string, string>();
+const play = (x: { src: string; hls: boolean }) => {
+  if (x.hls) return x.src;
+  if (!via.has(x.src)) { via.set(x.src, mediaUrl(x.src)); allowRead(x.src); } // CORS for the worker's reads
+  return via.get(x.src)!;
+};
 const savedLang = () => { try { return iso1(localStorage.getItem(LANG_KEY) ?? ""); } catch { return ""; } };
 /** pickStream over the sources that carry `lang` (all of them when none do), as an index into `all` */
 const pickFor = (all: Source[], lang: string, pin?: number) => {
@@ -294,7 +313,7 @@ function Player() {
     return () => { live = false; };
   }, [pkey, nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const src = sources[si], fileUrl = src && !src.hls ? src.src : undefined, srcKey = `${si}${pkey}${nonce}`;
+  const src = sources[si], fileUrl = src && !src.hls ? play(src) : undefined, srcKey = `${si}${pkey}${nonce}`;
   // Multi-audio files (Hindi + English releases): list the tracks; a remembered language is picked again automatically
   const [pick, setPick] = useState<{ k: string; i: number } | null>(null); // a pick only holds for the source it was made on
   const { tracks: raw, report } = useAudioTracks(fileUrl, srcKey, !!src?.dolby || (pick?.k === srcKey && pick.i !== undefined));
@@ -708,7 +727,7 @@ function Player() {
   const common = {
     ref: video, autoPlay: true, playsInline: true, referrerPolicy: "no-referrer", className: "size-full",
     onLoadedMetadata: (e: React.SyntheticEvent<HTMLVideoElement>) => { onMeta(e.currentTarget); if (room) syncTo(); e.currentTarget.playbackRate = speed; setDur(e.currentTarget.duration || 0); },
-    onError: () => fail("The video failed to load."),
+    onError: (e: React.SyntheticEvent<HTMLVideoElement>) => { if (!revive(e.currentTarget, keep.current)) fail("The video failed to load."); },
     onPlaying: () => { setPaused(false); onPlaying(); },
     onPlay: (e: React.SyntheticEvent<HTMLVideoElement>) => { if (remote) return e.currentTarget.pause(); setPaused(false); tell("play"); },
     onPause: (e: React.SyntheticEvent<HTMLVideoElement>) => { if (e.currentTarget !== video.current) return; setPaused(true); save(); tell("pause"); }, // not the element a 4K step-up replaced
@@ -727,7 +746,7 @@ function Player() {
         <VideoSkin className="reelm-skin size-full" style={{ "--media-accent-color": "#F2B45A", "--media-accent-text-color": "#15171F", "--media-border-radius": "0", "--media-border-color": "transparent", "--media-object-fit": FIT[pref.fit], "--media-font-family": "var(--font-figtree), sans-serif" } as React.CSSProperties}>
           {/* the playing element, and while a 4K step-up prepares, its hidden muted copy (same key once it takes over: no reload) */}
           {[si, upI].filter((i, k) => sources[i] && (k === 0 || i !== si)).map((i) => { const x = sources[i], M = x.hls ? HlsJsVideo : Video; return (
-            <M key={`v${i}${pkey}${nonce}`} src={x.src} crossOrigin={x.hls ? "anonymous" : undefined} mediaRef={mref(i)}
+            <M key={`v${i}${pkey}${nonce}`} src={play(x)} crossOrigin={x.hls ? "anonymous" : undefined} mediaRef={mref(i)}
               {...((i === si ? common : { ref: prepRef, preload: "auto", playsInline: true, referrerPolicy: "no-referrer", className: "pointer-events-none absolute inset-0 size-full opacity-0", onError: () => { console.debug(`[stream] step-up: ${x.label} failed`); setUp((u) => u.slice(1)); } }) as object)} />); })}
           <Attach media={() => src && medias.current[si]} />
           {src && !src.dolby && p?.kind !== "live" && <SeekPreview key={`p${si}${pkey}${nonce}`} src={src.src} hls={src.hls} duration={() => video.current?.duration ?? 0} />}
