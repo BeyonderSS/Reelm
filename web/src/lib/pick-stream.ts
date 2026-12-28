@@ -2,6 +2,8 @@ export type Pickable = { height?: number; hls?: boolean; codec?: string; dolby?:
 const MBPS: [number, number][] = [[2160, 16], [1440, 9], [1080, 5], [720, 2.5], [480, 1.2], [0, 0.7]];
 /** Bits/s a stream needs; HLS adapts, so it fits anywhere. Sizes and durations aren't in the stream objects, so height stands in. */
 export const bitrate = (x: Pickable) => x.hls ? 0 : (MBPS.find(([h]) => (x.height ?? 0) >= h)![1]) * 1e6;
+/** A libav codec name the browser plays as silence (Chrome on Linux has no AC-3/E-AC-3/DTS/TrueHD): libav.js decodes it instead. */
+export const jsAudio = (codec?: string) => /^(e?ac3|dts|truehd|mlp)$/.test(codec ?? "");
 export const dv = (x: Pickable) => /dolby vision|\bdovi\b|\bdv\b/i.test(`${x.label} ${x.codec}`);
 export const risky = (x: Pickable) => /hevc|x265|h\.?265/i.test(x.codec ?? "") || /^Dramachi/.test(x.label ?? "") || /\.mkv(\?|$)/i.test(x.url ?? ""); // may not play in the browser
 

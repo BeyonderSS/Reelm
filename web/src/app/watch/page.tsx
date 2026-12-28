@@ -16,7 +16,7 @@ import { frac } from "@/lib/eps";
 import { get, getHistory, epKey, loadSession, roomWire, mirrorTitle, playKey, proxied, reelm, saveProgress, syncHistory, toPlay, unmirror, WS, type Play as P } from "@/lib/core";
 import { track } from "@/lib/telemetry";
 import { helperMirror, helperVega, helperVersion, mirrorOf, mirrorSource } from "@/lib/bridge";
-import { bitrate, dv, getBandwidth, getPin, pickStream, risky, saveBandwidth, setPin } from "@/lib/pick-stream";
+import { bitrate, dv, getBandwidth, getPin, jsAudio, pickStream, risky, saveBandwidth, setPin } from "@/lib/pick-stream";
 import { fallbackOrder, langRank, loadStats, noSeek, provider, qualities, recordStat, slowStart } from "@/lib/src-rank";
 import { useApi, useSession } from "@/lib/session";
 import { languageName, trackLabel, useAudioTracks, useLibavAudio } from "@/lib/use-libav-audio";
@@ -330,8 +330,9 @@ function Player() {
   const quals = p?.kind === "movie" ? qualities(sources, langList.includes(want) ? want : "") : [];
   // "Show all sources": every source, grouped under its height (best first), ranked within it
   const listed = panel === "watch" && allSrc ? fallbackOrder(sources, { orig: orig.current, height: Infinity, stats: loadStats() }) : [];
-  // Dolby/DTS audio Chrome can't decode, or a track the browser won't switch to: libav.js decodes it in a worker in sync with the video
-  const audioNote = useLibavAudio(video, fileUrl, !!src?.dolby, srcKey, atrack, report);
+  // Dolby/DTS audio Chrome can't decode, or a track the browser won't switch to: libav.js decodes it in a worker in sync with the video.
+  // The file's own first track counts too: many releases carry E-AC-3 without saying so, and Chrome plays them silent.
+  const audioNote = useLibavAudio(video, fileUrl, !!src?.dolby || jsAudio(tracks[0]?.codec), srcKey, atrack, report);
   // MovieBox often ships HEVC only; browsers without HEVC decode (most Chrome/Firefox on Linux) can't play it
   // admin telemetry: what played, from where, how fast, and what failed
   const info = () => {

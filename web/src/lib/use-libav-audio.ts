@@ -6,6 +6,7 @@ import { iso1 } from "./langs";
 const MAX_DRIFT = 0.08, AHEAD = 10; // s: re-anchor above 80 ms; decode this far past the playhead
 type Chunk = { t: number; buf: AudioBuffer; node?: AudioBufferSourceNode };
 type Graph = { ctx: AudioContext; mute: GainNode };
+type El = HTMLVideoElement & { reelmCtx?: AudioContext; reelmGraph?: Graph };
 
 /**
  * Plays a file's audio through libav.js (in a worker) when the browser can't: the stream is flagged `dolby`, or a plain
@@ -57,7 +58,14 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
         if (late >= c.buf.duration) continue;
         c.node = ctx.createBufferSource(); c.node.buffer = c.buf; c.node.connect(gain);
         c.node.start(when + late, late);
-        if (graph && graph.mute.gain.value) graph.mute.gain.value = 0;
+        // the element's own sound joins the graph only now: from then on it's zeros (file hosts send no CORS), so the
+        // track that was playing stays audible until ours starts, and a decode that never starts leaves it alone
+        graph ??= ((v as El).reelmGraph ??= (() => {
+          const el = ctx.createMediaElementSource(v), mute = ctx.createGain();
+          el.connect(mute); mute.connect(ctx.destination);
+          return { ctx, mute };
+        })());
+        if (graph.mute.gain.value) graph.mute.gain.value = 0;
         if (asked) { stats.startMs = Math.round(performance.now() - asked); asked = 0; }
       }
     };
@@ -68,16 +76,12 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
 
     const start = () => {
       try {
-        // one graph per <video>: createMediaElementSource works once per element, and switching tracks restarts this hook
-        // The element's own sound goes through a gain node, muted while we play the decoded track. Disconnected instead,
-        // a file whose own track IS playable froze: Chrome advances the video clock by pulling the element's audio.
-        const g: Graph = ((v as any).reelmGraph ??= (() => {
-          const c = new AudioContext(), el = c.createMediaElementSource(v), mute = c.createGain();
-          el.connect(mute); mute.connect(c.destination);
-          return { ctx: c, mute };
-        })());
-        ctx = g.ctx; graph = g; // muted only once our first chunk plays: switching tracks keeps the old one until then
-        gain = g.ctx.createGain(); gain.connect(g.ctx.destination); volume();
+        // one AudioContext and graph per <video>: createMediaElementSource works once per element, and switching tracks
+        // restarts this hook. The element's own sound goes through a gain node (built in pump), muted while we play the
+        // decoded track. Disconnected instead, a file whose own track IS playable froze: Chrome advances the video clock
+        // by pulling the element's audio.
+        ctx = (v as El).reelmCtx ??= new AudioContext(); graph = (v as El).reelmGraph;
+        gain = ctx.createGain(); gain.connect(ctx.destination); volume();
         w = new Worker(new URL("./libav-audio.worker.ts", import.meta.url));
       } catch (e) { return fail(e); }
       w.onerror = (e) => fail(e.message);
@@ -101,21 +105,23 @@ export function useLibavAudio(video: RefObject<HTMLVideoElement | null>, url: st
     };
     function stop() {
       dead = true; clearInterval(timer); stopAll(); w?.terminate(); gain?.disconnect();
-      const g: Graph | undefined = (v as any).reelmGraph; if (g) g.mute.gain.value = 1; // the browser's own track is heard again
+      const g = (v as El).reelmGraph; if (g) g.mute.gain.value = 1; // the browser's own track is heard again
       for (const [e, f] of events) v!.removeEventListener(e, f);
     }
 
     // Only flagged Dolby/DTS streams. An auto-detect on webkitAudioDecodedByteCount === 0 also fired on normal
     // cross-origin (non-CORS) files, where Chrome hides that counter, and doubled their audio.
     // ...or a non-default audio track was picked: the browser only ever plays a file's first track
-    if (dolby || track !== undefined) start();
+    // ...or this element already went through Web Audio once: its own sound is zeros from then on (no CORS on file hosts),
+    // so going back to the first track must keep decoding it here, or it plays silent
+    if (dolby || track !== undefined || (v as El).reelmGraph) start();
     return () => { if (w && !dead) stop(); };
   }, [url, dolby, key, track]); // eslint-disable-line react-hooks/exhaustive-deps
   return note;
 }
 
 export type AudioTrack = { index: number; lang: string; title: string; codec: string };
-/** A direct file's audio tracks, read with the same libav worker (header and index only). Waits a few seconds so it
+/** A direct file's audio tracks, read with the same libav worker (header and index only). Waits a second so it
  * doesn't compete with the video's own startup. Empty for HLS or when the file can't be read cross-origin. */
 export function useAudioTracks(url: string | undefined, key: string, decoding: boolean) {
   const [got, setGot] = useState<{ k: string; tracks: AudioTrack[] } | null>(null);
@@ -132,7 +138,7 @@ export function useAudioTracks(url: string | undefined, key: string, decoding: b
       };
       w.onerror = () => w?.terminate();
       allowRead(url).then(() => w?.postMessage({ type: "open", url, probe: true }));
-    }, 4000);
+    }, 1000);
     return () => { clearTimeout(t); w?.terminate(); };
   }, [url, key, decoding]); // eslint-disable-line react-hooks/exhaustive-deps
   return { tracks: got?.k === k ? got.tracks : [], report: (tracks: AudioTrack[]) => setGot({ k, tracks }) };
