@@ -5,7 +5,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VegaPickTest {
@@ -88,6 +90,45 @@ class VegaPickTest {
         assertEquals("Ocean's Eleven (2001)", pick("Ocean's Eleven", null, "Ocean's Twelve (2004)", "Ocean's Eleven (2001)"))
     }
 
+    /** Real posts, one or more per rule of .handoff/ID_MATCH_CONTRACT.md. */
+    @Test
+    fun acceptRules() {
+        fun ok(title: String, year: Int, imdb: String?, post: String, page: String?, series: Boolean = false) = VegaPick.accept(title, year, series, imdb, post, page)
+        assertTrue(ok("Solo Leveling", 2024, "tt21209876", "Ore Dake Level Up na Ken", "tt21209876", series = true)) // 1
+        assertTrue(ok("Animal", 2023, "tt13751694", "Animal 2023 Hindi Download 2160p HEVC WEB-DL", "tt21376524")) // 3
+        assertFalse(ok("Leo", 2023, "tt15654328", "Leo", "tt5755238")) // 3, no year
+        assertFalse(ok("Avatar: The Last Airbender", 2005, "tt0417299", "Avatar: The Last Airbender (Season 1) WEB-DL", "tt9018736", series = true)) // 3, series
+        assertFalse(ok("King", 2026, null, "King (2008) Hindi", "")) // 4
+        assertTrue(ok("Breaking Bad", 2008, null, "Breaking Bad (Season 5) 2013 BluRay", null, series = true)) // 5, a series has no year check
+        assertTrue(ok("RRR", 2022, "tt8178634", "RRR: Rise Roar Revolt (2022) Hindi", "")) // 6
+        assertTrue(ok("Jawan", 2023, null, "Jawan – Netflix (2023) Hindi ORG. DD5.1", "")) // 6
+        assertTrue(ok("Dhurandhar: The Revenge", 2026, "tt39139925", "Dhurandhar 2 The Revenge (2026) Full Hindi Dubbed Movie", "")) // 7
+        assertFalse(ok("Up", 2009, "tt1049413", "Wake Up Sid (2009) Hindi Full Movie 480p", "")) // 8
+        assertFalse(ok("The Boys", 2019, "tt1190634", "The Big Boys", "", series = true)) // 8
+        // a year inside the name, taglines, other scripts
+        assertTrue(ok("Blade Runner 2049", 2017, "tt1856101", "Blade Runner 2049 (2017) Dual Audio", null))
+        assertFalse(ok("Blade Runner 2049", 2017, "tt1856101", "Blade Runner (1982)", null))
+        assertTrue(ok("1917", 2019, "tt8579674", "1917 (2019) BluRay", null))
+        assertTrue(ok("1917", 2019, "tt8579674", "1917", null))
+        assertTrue(ok("Squid Game", 2021, "tt10919420", "Squid Game – Netflix Original (Season 1)", null, series = true))
+        assertFalse(ok("Squid Game", 2021, "tt10919420", "Squid Game: The Challenge (Season 1)", null, series = true))
+        assertFalse(ok("Friends", 1994, "tt0108778", "Friends - 2", null, series = true))
+        assertFalse(ok("Leo", 2023, "tt15654328", "लियो", null))
+    }
+
+    /** Posts named after a year get past the filters to [VegaPick.accept]; a mirror's pick stays as it was. */
+    @Test
+    fun yearNamesReachAccept() {
+        fun ranked(title: String, year: Int, series: Boolean, byId: Boolean, vararg posts: String) =
+            VegaPick.ranked(title, year, series, 1, posts.map { o("""{"title":"$it","link":"x"}""") }, byId).map { it.t() }
+        for (byId in listOf(false, true)) {
+            assertEquals(listOf("1917 (2019) BluRay"), ranked("1917", 2019, false, byId, "1917 (2019) BluRay"))
+            assertEquals("Blade Runner 2049 (2017)", ranked("Blade Runner 2049", 2017, false, byId, "Blade Runner (1982)", "Blade Runner 2049 (2017)").first())
+            assertEquals(listOf("1923 (Season 1) 2022 WEB-DL"), ranked("1923", 2022, true, byId, "1923 (Season 1) 2022 WEB-DL"))
+        }
+        assertNull(VegaPick.post("1917", 2019, false, 0, listOf(o("""{"title":"1917 (2019) BluRay"}"""))))
+    }
+
     @Test
     fun dropsTrialClips() {
         val entry = o("""{"title":"1080p"}""")
@@ -118,5 +159,11 @@ class VegaPickTest {
         fun item(l: String) = o("""{"title":"$l","link":"$l||$l"}""")
         val rows = listOf("A" to listOf(item("1"), item("2")), "B" to listOf(item("2"), item("1")), "C" to emptyList(), "D" to listOf(item("3")))
         assertEquals(listOf("A", "D"), VegaPick.distinctRows(rows).map { it.first })
+    }
+
+    @Test fun `a film page's year tag dates a post that names none`() {
+        fun ok(post: String, vararg tags: String) = VegaPick.accept("King", 2026, false, null, VegaPick.dated(post, kotlinx.serialization.json.buildJsonObject {
+            put("tags", kotlinx.serialization.json.JsonArray(tags.map { kotlinx.serialization.json.JsonPrimitive(it) })) }), null)
+        org.junit.Assert.assertEquals(listOf(false, true, true, true), listOf(ok("King", "India", "2002"), ok("King", "2026"), ok("King"), ok("King (2026)", "2002")))
     }
 }

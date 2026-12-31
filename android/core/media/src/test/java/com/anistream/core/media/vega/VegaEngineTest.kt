@@ -103,6 +103,35 @@ class VegaEngineTest {
         assertEquals("addhash=mine; hd=off; t_hash_t=server", names("https://net52.cc/x"))
     }
 
+    /** The id search's pick wins over the title's; when it fails, the title search still decides and the breaker sees no failure. */
+    @Test
+    fun idSearch() = runBlocking {
+        fun files(byTitle: String, byId: String) = mapOf(
+            "posts" to "exports.getSearchPosts = async ({searchQuery: q}) => q.startsWith('tt') ? $byId : $byTitle",
+            "meta" to "exports.getMeta = async ({link}) => ({imdbId: link === 'romaji' ? 'tt21209876' : '', type: 'movie', linkList: [{title: '1080p', directLinks: [{link}]}]})",
+            "stream" to "exports.getStream = async ({link}) => [{server: 's', link: 'https://x.y/' + link + '.mp4', quality: '1080'}]"
+        )
+        val dead = "(await fetch('http://invalid.invalid/'), [])"
+        suspend fun urls(p: String, byTitle: String, byId: String): Pair<Boolean, List<String>> {
+            var searched = false
+            val out = engine.streams(files(byTitle, byId), p, p, "Solo Leveling", 2024, MediaType.MOVIE, 0, 0, lowEnd = false, searched = { searched = true }, imdb = "tt21209876")
+            return searched to out.map { it.url.substringAfterLast('/') }
+        }
+        val exact = "[{title: 'Solo Leveling (2024)', link: 'title'}]"
+        assertEquals(true to listOf("romaji.mp4"), urls("a", exact, "[{title: 'Ore Dake Level Up na Ken', link: 'romaji'}]"))
+        assertEquals(true to listOf("title.mp4"), urls("b", exact, dead))
+        assertEquals(true to emptyList<String>(), urls("c", "[]", dead))
+        // no page id: another instalment from the id search is refused
+        assertEquals(true to listOf("title.mp4"), urls("e", exact, "[{title: 'Solo Leveling 2 (2024)', link: 'two'}]"))
+        // a hanging id search is cut off after 8 s, and the runtime still answers the next calls
+        java.net.ServerSocket(0).use { hang ->
+            val t0 = System.currentTimeMillis()
+            assertEquals(true to listOf("title.mp4"), urls("f", exact, "(await fetch('http://127.0.0.1:${hang.localPort}/').catch(() => fetch('http://127.0.0.1:${hang.localPort}/')), [])"))
+            assertTrue(System.currentTimeMillis() - t0 in 7_500..11_000)
+        }
+        assertTrue(runCatching { urls("d", dead, "[]") }.exceptionOrNull() is VegaEngine.SearchFailed)
+    }
+
     /** Live: hdhub4u search → meta → stream for Inception. Run with -Pvega.live. */
     @Test
     fun hdhub4uInception() = runBlocking {
@@ -137,18 +166,18 @@ class VegaEngineTest {
         }.getOrNull() ?: VegaSources.DEFAULT
         val commit = System.getProperty("vega.commit") ?: reg.commit
         val base = "https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@$commit/dist"
-        val titles = listOf(Quad("Spider-Man: No Way Home", 2021, 0, 0), Quad("Breaking Bad", 2008, 2, 3))
+        val titles = listOf(Quad("Spider-Man: No Way Home", 2021, 0, 0, "tt10872600"), Quad("Breaking Bad", 2008, 2, 3, "tt0903747"))
         val results = coroutineScope {
             (System.getProperty("vega.providers")?.split(",") ?: reg.enabled.take(10)).map { p ->
                 async(Dispatchers.IO) {
                     val files = listOf("posts", "meta", "stream", "episodes").mapNotNull { f ->
                         client.newCall(Request.Builder().url("$base/$p/$f.js").build()).execute().use { r -> if (r.isSuccessful) f to r.body!!.string() else null }
                     }.toMap()
-                    titles.map { (title, year, s, e) ->
+                    titles.map { (title, year, s, e, id) ->
                         val start = System.currentTimeMillis()
                         val out = runCatching {
                             withTimeout(60_000) {
-                                engine.streams(files, p, p, title, year, if (s > 0) MediaType.SERIES else MediaType.MOVIE, s, e, lowEnd = false)
+                                engine.streams(files, p, p, title, year, if (s > 0) MediaType.SERIES else MediaType.MOVIE, s, e, lowEnd = false, imdb = id)
                             }
                         }
                         "$p $title: ${System.currentTimeMillis() - start} ms " + out.fold(
@@ -253,5 +282,5 @@ class VegaEngineTest {
         println("=== mirror timings\n" + out.joinToString("\n"))
     }
 
-    private data class Quad(val a: String, val b: Int, val c: Int, val d: Int)
+    private data class Quad(val a: String, val b: Int, val c: Int, val d: Int, val id: String? = null)
 }

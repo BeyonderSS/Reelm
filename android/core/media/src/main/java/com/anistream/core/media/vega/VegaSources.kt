@@ -61,16 +61,16 @@ class VegaSources @Inject constructor(
     data class Registry(val commit: String, val enabled: List<String>)
 
     /** No one to hand late results to: wait for all providers (40 s at most), never return early. */
-    override suspend fun streams(title: String, year: Int?, type: MediaType, season: Int, episode: Int) = lookup(title, year, type, season, episode, null)
+    override suspend fun streams(title: String, year: Int?, type: MediaType, season: Int, episode: Int) = lookup(title, year, type, season, episode, null, null)
 
-    override suspend fun streams(title: String, year: Int?, type: MediaType, season: Int, episode: Int, late: suspend (List<MediaStream>) -> Unit) =
-        lookup(title, year, type, season, episode, late)
+    override suspend fun streams(title: String, year: Int?, type: MediaType, season: Int, episode: Int, late: suspend (List<MediaStream>) -> Unit, imdb: String?) =
+        lookup(title, year, type, season, episode, imdb, late)
 
     /**
      * Every title provider, most reliable on this device first, 4 at a time (2 on a low-end TV). Returns once 3 sources at
      * 1080p (720p low-end) or 5 of any are in, or after 40 s; the rest keep going 2 at a time (1 low-end) into [late], 60 s at most.
      */
-    private suspend fun lookup(title: String, year: Int?, type: MediaType, season: Int, episode: Int, late: (suspend (List<MediaStream>) -> Unit)?): List<MediaStream> {
+    private suspend fun lookup(title: String, year: Int?, type: MediaType, season: Int, episode: Int, imdb: String?, late: (suspend (List<MediaStream>) -> Unit)?): List<MediaStream> {
         val reg = registry()
         val lowEnd = LowEnd.isOn(context)
         val kinds = runCatching { kinds(reg.commit) }.getOrDefault(emptyMap())
@@ -82,7 +82,7 @@ class VegaSources @Inject constructor(
         val target = if (lowEnd) 720 else 1080
         Log.d("Vega", "asking ${providers.size}: ${providers.joinToString(" ")}")
         return FanOut.run(providers, background, if (lowEnd) 2 else 4, if (lowEnd) 1 else 2, PROVIDER_TIMEOUT_MS, DEADLINE_MS, { late != null && FanOut.enough(it, target, MediaStream::height) }, late ?: {}) { p, emit ->
-            one(reg.commit, p, title, year, type, season, episode, lowEnd, emit)
+            one(reg.commit, p, title, year, type, season, episode, imdb, lowEnd, emit)
         }.also { Log.d("Vega", "returned ${it.size} after ${System.currentTimeMillis() - now} ms") }
     }
 
@@ -100,7 +100,7 @@ class VegaSources @Inject constructor(
      * it resolves, and what answers within [PROBE_CAP_MS] goes out at once (see [FanOut.verify]). Returns when the
      * provider is done (or after [PROVIDER_TIMEOUT_MS]); never throws.
      */
-    private suspend fun one(commit: String, p: String, title: String, year: Int?, type: MediaType, season: Int, episode: Int, lowEnd: Boolean, emit: suspend (List<MediaStream>) -> Unit): List<MediaStream> {
+    private suspend fun one(commit: String, p: String, title: String, year: Int?, type: MediaType, season: Int, episode: Int, imdb: String?, lowEnd: Boolean, emit: suspend (List<MediaStream>) -> Unit): List<MediaStream> {
         var searched = false
         var n = 0
         val out = Channel<List<MediaStream>>(Channel.UNLIMITED)
@@ -112,7 +112,7 @@ class VegaSources @Inject constructor(
                 // Vega source past the repository's per-source timeout, and every provider's streams were lost
                 withTimeout(if (p in UNLOCKS) UNLOCK_MS else PROVIDER_TIMEOUT_MS) {
                     coroutineScope {
-                        provider(commit, p, title, year, type, season, episode, lowEnd, { searched = true }) { quality ->
+                        provider(commit, p, title, year, type, season, episode, imdb, lowEnd, { searched = true }) { quality ->
                             launch { FanOut.verify(quality, PROBE_CAP_MS, ::slowHost, { playable(it) }) { out.send(it) } }
                         }
                     }
@@ -210,13 +210,13 @@ class VegaSources @Inject constructor(
     }
 
     private suspend fun provider(
-        commit: String, p: String, title: String, year: Int?, type: MediaType, season: Int, episode: Int, lowEnd: Boolean, searched: () -> Unit,
+        commit: String, p: String, title: String, year: Int?, type: MediaType, season: Int, episode: Int, imdb: String?, lowEnd: Boolean, searched: () -> Unit,
         onQuality: (List<MediaStream>) -> Unit
     ): List<MediaStream> {
         // movies need episodes.js too: NetMirror's meta calls a film with seasons "series" and lists it via episodesLink
         val files = listOf("posts", "meta", "stream", "episodes")
             .mapNotNull { f -> file(commit, p, f)?.let { f to patch(it) } }.toMap()
-        return engine.streams(files, p, DISPLAY[p] ?: p, title, year, type, season, episode, lowEnd, searched, onQuality = onQuality)
+        return engine.streams(files, p, DISPLAY[p] ?: p, title, year, type, season, episode, lowEnd, searched, imdb = imdb, onQuality = onQuality)
     }
 
     /** Google's "download only" files: 2–4.6 s to the first byte and no seeking (NoRange.kt), so never waited for and listed last. */
@@ -320,7 +320,7 @@ class VegaSources @Inject constructor(
 }
 
 /**
- * A provider's search pick and meta per (provider, title, year, season), 1 h: a second lookup (the next episode, a
+ * A provider's search pick and meta per (provider, title, year, IMDb id, season), 1 h: a second lookup (the next episode, a
  * prefetch then Play after the 4 min stream cache) only redoes the episode and stream steps. Stream links aren't kept:
  * they carry expiring tokens.
  */
@@ -332,7 +332,7 @@ private object PostCache {
 }
 
 /**
- * One provider's pipeline: search → best post → meta → season/episode → up to two qualities → streams.
+ * One provider's pipeline: search (IMDb id, then title) → first acceptable post and its meta → season/episode → up to two qualities → streams.
  * [onQuality] gets each quality's streams the moment that quality resolves (the other may still be working);
  * the returned list is all of them.
  */
@@ -341,23 +341,55 @@ internal suspend fun VegaEngine.streams(
     lowEnd: Boolean, searched: () -> Unit = {},
     /** the post itself (a mirror title's own link): no search */
     known: JsonObject? = null,
+    imdb: String? = null,
     onQuality: (List<MediaStream>) -> Unit = {}
 ): List<MediaStream> {
     val series = type == MediaType.SERIES
     return session(files, p, if (lowEnd) LOW_END_HEAP else 0) {
-        val cacheKey = if (known != null) "$p|${known["link"]}|${if (series) season else 0}" else "$p|$title|$year|${if (series) season else 0}"
+        val cacheKey = if (known != null) "$p|${known["link"]}|${if (series) season else 0}" else "$p|$title|$year|$imdb|${if (series) season else 0}"
         val (post, meta) = PostCache.get(cacheKey)?.also { searched() } ?: run {
-            val post = known ?: run {
-                val q = JsonPrimitive(Stremio.searchQuery(title))
-                val posts = try {
-                    call("posts.getSearchPosts({searchQuery:$q,page:1,providerValue:${JsonPrimitive(p)},signal:new AbortController().signal,providerContext:ctx})")
-                        .jsonArray.map { it.jsonObject }
-                } catch (e: VegaEngine.VegaException) { throw VegaEngine.SearchFailed(e.message) }
+            suspend fun meta(post: JsonObject) = call("meta.getMeta({link:${post["link"]},provider:${JsonPrimitive(p)},providerContext:ctx})").jsonObject
+            fun searchJs(q: String) =
+                "posts.getSearchPosts({searchQuery:${JsonPrimitive(q)},page:1,providerValue:${JsonPrimitive(p)},signal:new AbortController().signal,providerContext:ctx})"
+            suspend fun search(js: String) = call(js).jsonArray.map { it.jsonObject }
+            // An extra search (by id, or with the season/year): 8 s at most, and it may fail without failing the provider. Its requests
+            // are cut off in JS: after a cancelled call() the next one waits for the old request and gets its answer.
+            suspend fun extra(q: String) = orNull {
+                search("(async () => { const http = __host_http, end = Date.now() + $EXTRA_SEARCH_MS; limited = (...a) => { const left = end - Date.now();" +
+                    " a[5] = Math.min(a[5] || left, left); return left > 0 ? http(...a) : Promise.resolve('{\"error\":\"search timed out\"}') };" +
+                    " Object.defineProperty(globalThis, '__host_http', {value: limited, writable: true});" + // read-only as bound
+                    " try { return await ${searchJs(q)} } finally { __host_http = http } })()")
+            }.orEmpty()
+            val (post, meta) = if (known != null) known to meta(known) else {
+                val q = Stremio.searchQuery(title)
+                val posts = try { search(searchJs(q)) } catch (e: VegaEngine.VegaException) { throw VegaEngine.SearchFailed(e.message) }
                 if (posts.isEmpty() && httpFails > 0) throw VegaEngine.SearchFailed("$httpFails search requests failed")
                 searched()
-                VegaPick.post(title, year, series, season, posts) ?: return@session emptyList()
+                if (p in com.anistream.domain.model.Mirrors.all) VegaPick.post(title, year, series, season, posts)?.let { it to meta(it) }
+                else {
+                    val tried = mutableSetOf<JsonElement?>()
+                    // metas one at a time, rejected ones dropped at once: a low-end TV's heap is 96 MB
+                    suspend fun first(posts: List<JsonObject>, byId: Boolean = false): Pair<JsonObject, JsonObject>? {
+                        for (c in posts.take(3)) {
+                            val name = (c["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            fun ok(page: String?, post: String = name) = VegaPick.accept(title, year, series, imdb, post, page)
+                            if (!tried.add(c["link"]) || (imdb == null && !ok(null))) continue
+                            val m = orNull { meta(c) } ?: continue
+                            val page = Regex("tt\\d+").find((m["imdbId"] as? JsonPrimitive)?.contentOrNull.orEmpty())?.value
+                            // the title search's posts have passed the sequel filter already
+                            if (byId && page == null && VegaPick.sequel(VegaPick.cleanTitle(name)) != VegaPick.sequel(title)) continue
+                            if (ok(page, if (series) name else VegaPick.dated(name, m))) return c to m
+                        }
+                        return null
+                    }
+                    // The id search runs after the title search, not beside it: both share httpFails, which decides SearchFailed
+                    // above.
+                    imdb?.let { id -> first(VegaPick.ranked(title, year, series, season, extra(id), byId = true), byId = true) }
+                        ?: first(VegaPick.ranked(title, year, series, season, posts))
+                        ?: (if (series) "$q Season $season" else year?.let { "$q $it" })
+                            ?.let { again -> first(VegaPick.ranked(title, year, series, season, extra(again))) }
+                } ?: return@session emptyList()
             }
-            val meta = call("meta.getMeta({link:${post["link"]},provider:${JsonPrimitive(p)},providerContext:ctx})").jsonObject
             PostCache.put(cacheKey, post, meta)
             post to meta
         }
@@ -396,6 +428,10 @@ internal suspend fun VegaEngine.streams(
     }
 }
 
+/** [block]'s value, or null when it fails; a cancelled lookup still stops. */
+private suspend fun <T> orNull(block: suspend () -> T): T? =
+    try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+
 /**
  * A mirror's catalog rows ([files]: catalog + posts); repeats dropped. The first filter goes alone (it unlocks and caches
  * the mirror's home page in the runtime), the rest then go together off that cached page.
@@ -406,6 +442,8 @@ internal suspend fun VegaEngine.mirrorRows(files: Map<String, String>, p: String
             "signal:new AbortController().signal,providerContext:ctx}).catch(() => []).then(r => [c.title, r]);" +
             " const [c0, ...rest] = catalog.catalog; if (!c0) return []; const first = await get(c0); return [first, ...await Promise.all(rest.map(get))] })()")
     }.jsonArray.map { r -> r.jsonArray[0].jsonPrimitive.content to (r.jsonArray[1] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } })
+
+private const val EXTRA_SEARCH_MS = 8_000
 
 /** QuickJS heap per provider runtime on low-end TVs (2 run at once): pages are capped at 8 MB, cheerio's DOM of one stays well under. */
 private const val LOW_END_HEAP = 96L * 1024 * 1024
@@ -444,31 +482,73 @@ internal object VegaPick {
         return (minOf(a, b)..maxOf(a, b)).toSet()
     }
 
-    fun post(title: String, year: Int?, series: Boolean, season: Int, posts: List<JsonObject>): JsonObject? = posts
-        .map { p ->
+    /** A mirror's pick: by title alone, without [accept]. */
+    fun post(title: String, year: Int?, series: Boolean, season: Int, posts: List<JsonObject>) = ranked(title, year, series, season, posts, mirror = true).firstOrNull()
+
+    /** The posts that may be this title, best first. [byId] (an IMDb id search): a loose title floor, and [accept] judges the movie year. */
+    fun ranked(title: String, year: Int?, series: Boolean, season: Int, posts: List<JsonObject>, byId: Boolean = false, mirror: Boolean = false): List<JsonObject> {
+        val own = if (mirror) emptyList() else years(title) // a year that is part of the name ("1917") doesn't date the post
+        return posts.map { p ->
+            if (own.isNotEmpty() && exact(title, p.str("title"))) return@map p to title
             // "Squid Game – Netflix Original (Season 1)": a tagline after a spaced dash, when the whole doesn't match
             val clean = cleanTitle(p.str("title"))
             p to (clean.split(DASH, 2)[0].trim().takeIf { it.isNotEmpty() && !fits(title, clean) && fits(title, it) } ?: clean)
         }
-        .filter { (_, clean) -> clean.isNotEmpty() && fits(title, clean) && sequel(clean) == sequel(title) }
+        .filter { (_, clean) -> if (byId) clean.isEmpty() || alike(title, clean) > 0.3 else clean.isNotEmpty() && fits(title, clean) && sequel(clean) == sequel(title) }
         .filter { (p, _) ->
             val t = p.str("title")
-            val y = postYear(p)
-            if (!series) return@filter year == null || y == null || kotlin.math.abs(y - year) <= 1
+            val y = postYear(p, own)
+            if (!series) return@filter byId || year == null || y == null || kotlin.math.abs(y - year) <= 1 || (!mirror && near(t, year))
             val ss = seasons(t)
             // a series post can't predate the show, and one for (at most) season 1 is dated within a year of its start:
             // drive's "Squid Game: The Challenge (2023) Season 1" stood in for Squid Game (2021); later seasons carry later years
             (ss.isEmpty() || season in ss) && (year == null || y == null || (y >= year - 1 && ((ss.maxOrNull() ?: season) > 1 || y <= year + 1)))
         }
-        .maxByOrNull { (p, clean) ->
+        .sortedByDescending { (p, clean) ->
             // NetMirror lists "The Boys" the 2024 film and "The Boys" the 2019 series under one name; its tag has the year
-            val sameYear = year != null && postYear(p)?.let { kotlin.math.abs(it - year) <= 1 } == true
+            val sameYear = year != null && postYear(p, own)?.let { kotlin.math.abs(it - year) <= 1 } == true
             titleScore(title, clean) + titleScore(clean, title) + (if (series && season in seasons(p.str("title"))) 0.5 else 0.0) +
                 (if (sameYear) 0.25 else 0.0)
-        }?.first
+        }.map { it.first }
+    }
+
+    /** A film post that names no year, with its page's year tag: movieBoxWeb's "King" is the 2002 film. Not for series: a tag there can be the latest season's year. */
+    fun dated(post: String, meta: JsonObject): String = if (years(post).isNotEmpty()) post else
+        (meta["tags"] as? JsonArray)?.firstNotNullOfOrNull { t -> (t as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(YEAR::matches) }?.let { "$post ($it)" } ?: post
+
+    /** Whether [post] (its title), whose page names the IMDb id [page], is this title. Same rule as web's vega.ts (.handoff/ID_MATCH_CONTRACT.md). */
+    fun accept(title: String, year: Int?, series: Boolean, imdb: String?, post: String, page: String?): Boolean {
+        if (imdb != null && imdb == page) return true
+        val want = norm(title)
+        if (want.isEmpty()) return false
+        val clean = cleanTitle(post)
+        val same = exact(title, post)
+        val y = year.takeIf { !series }
+        val yearOk = near(post, y)
+        val tagline = clean.split(DASH, 2)
+        return when {
+            imdb != null && !page.isNullOrEmpty() -> same && yearOk
+            y != null && !yearOk && years(post).let { it.isNotEmpty() && !(same && years(title).containsAll(it)) } -> false
+            same || (yearOk && norm(clean.split(SUBTITLE, 2)[0]) == want) -> true
+            series && tagline.size == 2 && norm(tagline[0]) == want && tagline[1].trim().first().isLetter() -> true
+            else -> want.split(' ').size >= 3 && alike(title, clean) >= 0.8
+        }
+    }
+
+    /** The post names exactly [title]. [cleanTitle] cuts at a year, so for "1917" or "Blade Runner 2049" the post need only start with it. */
+    private fun exact(title: String, post: String) = norm(title).let { want ->
+        norm(cleanTitle(post)) == want || (years(title).isNotEmpty() && "${norm(post)} ".startsWith("$want "))
+    }
+
+    private fun years(t: String) = YEAR.findAll(t).map { it.value.toInt() }.toList()
+    private fun near(post: String, year: Int?) = year != null && years(post).any { kotlin.math.abs(it - year) <= 1 }
+    private val SUBTITLE = Regex(""":|\s[–—-]\s""")
+    // marks (\p{M}) are kept: Hindi and Tamil vowels are marks
+    private fun norm(t: String) = t.lowercase().replace("&", "and").replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
 
     private val DASH = Regex("""\s[–—-]\s""")
-    private fun fits(title: String, clean: String) = minOf(titleScore(title, clean), titleScore(clean, title)) >= 0.6
+    private fun alike(title: String, clean: String) = minOf(titleScore(title, clean), titleScore(clean, title))
+    private fun fits(title: String, clean: String) = alike(title, clean) >= 0.6
 
     private val SEQUEL_WORDS =listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
         .withIndex().associate { (i, w) -> w to i + 1 } +
@@ -482,8 +562,8 @@ internal object VegaPick {
     fun sequel(t: String): Int = t.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
         .firstNotNullOfOrNull { SEQUEL_WORDS[it] ?: it.toIntOrNull()?.takeIf { n -> n in 2..99 } } ?: 1
 
-    /** Year in the post's title, else its tag when that is a bare year (NetMirror). */
-    private fun postYear(p: JsonObject) = (YEAR.find(p.str("title")) ?: YEAR.matchEntire(p.str("tag").trim()))?.value?.toInt()
+    /** Year in the post's title (but [own], the wanted name's), else its tag when that is a bare year (NetMirror). */
+    private fun postYear(p: JsonObject, own: List<Int>) = years(p.str("title")).firstOrNull { it !in own } ?: YEAR.matchEntire(p.str("tag").trim())?.value?.toInt()
 
     /** linkList entries for [season]; all of them when none says which season it is. */
     fun forSeason(entries: List<JsonObject>, season: Int): List<JsonObject> {
