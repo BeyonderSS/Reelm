@@ -230,7 +230,8 @@ private fun TvApp() {
             composable("anime/{slug}") {
                 TvAnimeDetailScreen(
                     onPlay = { slug, ep -> nav.navigate(TvRoutes.player(slug, ep)) },
-                    onOpen = { nav.navigate(TvRoutes.anime(it)) }
+                    onOpen = { nav.navigate(TvRoutes.anime(it)) },
+                    onOtherSources = { nav.navigate(TvRoutes.movie(it)) }
                 )
             }
             composable("movie/{id}") { entry ->

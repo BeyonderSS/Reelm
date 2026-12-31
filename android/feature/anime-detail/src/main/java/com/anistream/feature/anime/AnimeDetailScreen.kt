@@ -116,6 +116,7 @@ fun AnimeDetailScreen(
     onAnimeClick: (String) -> Unit,
     onPlayEpisode: (String, Int) -> Unit,
     onGenreClick: (String) -> Unit = {},
+    onOtherSources: (String) -> Unit = {},
     viewModel: AnimeDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -251,6 +252,7 @@ fun AnimeDetailScreen(
                 isFavorite = uiState.isFavorite,
                 onPlay = { onPlayEpisode(viewModel.slug, resume ?: firstEpisode) },
                 onFavorite = viewModel::toggleFavorite,
+                onOtherSources = uiState.otherSourcesId?.let { id -> { onOtherSources(id) } },
                 playOnTv = {
                     if (anime != null && uiState.episodes.isNotEmpty()) com.anistream.core.account.ui.PlayOnTvButton(
                         item = { com.anistream.domain.model.WatchHistory(viewModel.slug, anime.title, posterUrl = anime.posterUrl, lastEpisodeWatched = resume ?: firstEpisode) }, circle = true
@@ -646,6 +648,7 @@ private fun BoxScope.ActionBar(
     isFavorite: Boolean,
     onPlay: () -> Unit,
     onFavorite: () -> Unit,
+    onOtherSources: (() -> Unit)? = null,
     playOnTv: @Composable () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -666,6 +669,7 @@ private fun BoxScope.ActionBar(
             icon = Icons.Rounded.PlayArrow,
             modifier = Modifier.fillMaxWidth().height(52.dp)
         )
+        if (onOtherSources != null) SecondaryButton(text = "Other sources", onClick = onOtherSources, modifier = Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.md)) {
         if (downloadEnabled) DownloadStubButton(
             label = downloadLabel,

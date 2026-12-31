@@ -11,6 +11,7 @@ import com.anistream.domain.model.MediaItem
 import com.anistream.domain.model.MediaType
 import com.anistream.domain.repository.AnidbRepository
 import com.anistream.domain.repository.MoviesRepository
+import com.anistream.domain.usecase.animeTwins
 import com.anistream.domain.usecase.band
 import com.anistream.domain.usecase.titleScore
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -135,11 +136,19 @@ class SearchViewModel @Inject constructor(
         if (side == SCOPE_MEDIA) KidsPolicy.loadKept(page, { m: MediaItem -> KidsPolicy.media(m.genres) && ContentPrefs.shows(m.type) }) { movies.search(query, it) }
             .let { (r, p) -> r.map { list -> list.map { it.asCard() } } to p }
         else KidsPolicy.loadKept(page, KidsPolicy::animeCard) { repository.searchAnime(query, it) }
-            .let { (r, p) -> (if (_uiState.value.scope == SCOPE_ALL) r.map { l -> l.map { it.copy(type = ANIME_TYPE) } } else r) to p }
 
     private fun sides() = when (_uiState.value.scope) { SCOPE_ALL -> listOf(SCOPE_ANIME, SCOPE_MEDIA); else -> listOf(_uiState.value.scope) }
     private fun combine(query: String, lists: List<List<AnimeSearchResult>?>) =
-        if (lists.size == 2) mergeKinds(query, lists[0].orEmpty(), lists[1].orEmpty()) else lists[0].orEmpty()
+        if (lists.size == 2) mergeKinds(query, lists[0].orEmpty().map { it.copy(type = ANIME_TYPE) }, lists[1].orEmpty()) else lists[0].orEmpty()
+
+    /** All shows an anime once, as anime; its series/film entry stays on the Movies & TV tab and the anime page. */
+    private suspend fun twinIds(anime: List<AnimeSearchResult>, media: List<AnimeSearchResult>): Set<String> = animeTwins(
+        anime, media.map { MediaItem(it.slug, if (it.type == "Series") MediaType.SERIES else MediaType.MOVIE, it.title) },
+        detail = { movies.detail(it).getOrNull() }, yearOf = { repository.getAnimeDetail(it).getOrNull()?.year }
+    ).mapTo(HashSet()) { it.id }
+
+    /** anime seen for this query: a later page of the other kind can repeat one of them */
+    private var seenAnime = emptyList<AnimeSearchResult>()
 
     // per kind (index = SCOPE_ANIME / SCOPE_MEDIA): last page read and whether it ran out
     private val pages = IntArray(2)
@@ -181,6 +190,11 @@ class SearchViewModel @Inject constructor(
                     }
                 }
             }
+            if (sides.size == 2) {
+                seenAnime = got[0].orEmpty()
+                val twins = twinIds(seenAnime, got[1].orEmpty())
+                _uiState.update { it.copy(results = it.results.filterNot { r -> r.slug in twins }) }
+            }
             if (got.any { it != null }) _uiState.update { s ->
                 // typing "d", "de", "dea" must not leave three recents: drop earlier prefixes of this query
                 s.copy(recentSearches = (listOf(q) + s.recentSearches.filterNot { q.startsWith(it, ignoreCase = true) }).take(10)).also { saveRecents(it.recentSearches) }
@@ -209,8 +223,14 @@ class SearchViewModel @Inject constructor(
                     }
                 }.awaitAll()
             }
+            var added = combine(q, more)
+            if (sides.size == 2) {
+                seenAnime = seenAnime + more[0].orEmpty()
+                val twins = twinIds(seenAnime, more[1].orEmpty())
+                added = added.filterNot { it.slug in twins }
+            }
             _uiState.update { st ->
-                st.copy(results = (st.results + combine(q, more)).distinctBy { it.slug }, isLoadingMore = false, endReached = sides.all { ends[it] })
+                st.copy(results = (st.results + added).distinctBy { it.slug }, isLoadingMore = false, endReached = sides.all { ends[it] })
             }
         }
     }
