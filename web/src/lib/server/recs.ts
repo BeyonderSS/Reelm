@@ -216,11 +216,20 @@ const INDIA = [
   ["Indian series", "/discover/tv?with_origin_country=IN&with_genres=18|80|10759|9648&without_genres=10766|10767|10764&first_air_date.gte=2016-01-01&sort_by=popularity.desc&vote_count.gte=15"],
   ["New in India", "/movie/now_playing?region=IN"],
 ] as const;
+const catalogRows = async (list: readonly (readonly [string, string])[]) => (await Promise.all(list.map(async ([title, path]) => ({
+  title, items: (((await tmdb(`${path}&include_adult=false`).catch(() => null))?.results ?? []) as any[]).filter(okMeta).map((o) => tmdbMeta(o, path.includes("/tv") ? "tv" : "movie")),
+})))).filter((r) => r.items.length);
 /** Indian rows for Home, in the Cinemeta catalog shape (ids "tmdb:<type>:<n>"). */
-export async function india() {
-  return (await Promise.all(INDIA.map(async ([title, path]) => ({
-    title, items: (((await tmdb(`${path}&include_adult=false`).catch(() => null))?.results ?? []) as any[]).filter(okMeta).map((o) => tmdbMeta(o, path.includes("/tv") ? "tv" : "movie")),
-  })))).filter((r) => r.items.length);
+export const india = () => catalogRows(INDIA);
+/** Home's "new" rows. Movies by digital or disc release (type 4|5), not cinema, so there is likely something to play. */
+export function newReleases(now = Date.now()) {
+  const day = (ago: number) => new Date(now - ago * 864e5).toISOString().slice(0, 10);
+  const movies = `/discover/movie?with_release_type=4|5&release_date.gte=${day(60)}&release_date.lte=${day(0)}&primary_release_date.gte=${day(365)}&sort_by=popularity.desc&vote_count.gte=5`;
+  return catalogRows([
+    ["New movies", movies],
+    ["New Indian movies", `${movies}&with_original_language=hi|te|ta|ml|kn`],
+    ["New series", `/discover/tv?first_air_date.gte=${day(90)}&first_air_date.lte=${day(0)}&without_genres=10763|10764|10766|10767&sort_by=popularity.desc&vote_count.gte=5`],
+  ]);
 }
 
 /** "More like this" on a movie/series page: TMDB recommendations for a tt…/tmdb: id, else found by title. */
