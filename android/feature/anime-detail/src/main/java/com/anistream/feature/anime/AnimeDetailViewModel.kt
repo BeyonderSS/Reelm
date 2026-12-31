@@ -4,7 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anistream.core.common.Result
+import com.anistream.domain.ContentPrefs
 import com.anistream.domain.model.AnimeDetail
+import com.anistream.domain.model.AnimeSearchResult
+import com.anistream.domain.repository.MoviesRepository
+import com.anistream.domain.usecase.animeTwins
 import com.anistream.core.ui.components.DownloadOption
 import com.anistream.domain.model.DownloadState
 import com.anistream.domain.model.Episode
@@ -35,6 +39,8 @@ data class AnimeDetailUiState(
     val episodes: List<Episode> = emptyList(),
     val episodesError: String? = null,
     val isFavorite: Boolean = false,
+    /** the same anime in Movies & TV, which plays from the other providers */
+    val otherSourcesId: String? = null,
     val history: WatchHistory? = null,
     val error: String? = null,
     val sheetOpen: Boolean = false,
@@ -58,7 +64,8 @@ class AnimeDetailViewModel @Inject constructor(
     private val watchHistoryRepository: WatchHistoryRepository,
     private val anidb: AnidbRepository,
     private val downloads: DownloadRepository,
-    private val guide: com.anistream.core.media.EpisodeGuide
+    private val guide: com.anistream.core.media.EpisodeGuide,
+    private val movies: MoviesRepository
 ) : ViewModel() {
 
     val slug: String = savedStateHandle.get<String>("slug") ?: ""
@@ -91,7 +98,18 @@ class AnimeDetailViewModel @Inject constructor(
                 )
             }
             refreshDownloads()
+            if (detail != null) findOtherSources(detail)
         }
+    }
+
+    private suspend fun findOtherSources(a: AnimeDetail) {
+        if (!ContentPrefs.showsMoviesTab()) return
+        val hits = movies.search(a.title).getOrNull().orEmpty()
+        val twin = animeTwins(
+            listOf(AnimeSearchResult(slug, a.title, type = a.type, year = a.year)), hits,
+            detail = { movies.detail(it).getOrNull() }, yearOf = { a.year }
+        ).firstOrNull()
+        _uiState.update { it.copy(otherSourcesId = twin?.id) }
     }
 
     /** Called on resume so the Continue button reflects progress made in the player. */

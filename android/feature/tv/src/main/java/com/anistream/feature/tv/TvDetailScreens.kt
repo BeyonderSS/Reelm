@@ -94,6 +94,8 @@ private fun RequestOnce(key: Any, requester: FocusRequester) {
 @Composable
 fun TvAnimeDetailScreen(
     onPlay: (slug: String, episode: Int) -> Unit, onOpen: (slug: String) -> Unit,
+    /** the Movies & TV entry's id */
+    onOtherSources: (String) -> Unit,
     vm: AnimeDetailViewModel = hiltViewModel(), guideVm: EpisodeGuideViewModel = hiltViewModel()
 ) {
     val s by vm.uiState.collectAsStateWithLifecycle()
@@ -142,6 +144,7 @@ fun TvAnimeDetailScreen(
                 onClick = { resumeEp?.let { onPlay(vm.slug, it) } }, enabled = resumeEp != null, primary = true,
                 modifier = Modifier.focusRequester(playFocus)
             )
+            s.otherSourcesId?.let { id -> MarqueeBtn("Other sources", { onOtherSources(id) }) }
             FavouriteBtn(s.isFavorite, vm::toggleFavorite)
         },
         seasons = emptyList(), season = 0, onSeason = {},

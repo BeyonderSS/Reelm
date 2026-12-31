@@ -376,6 +376,7 @@ fun AniStreamNavGraph() {
                     onPlayEpisode = { slug, episode ->
                         navController.navigate(Routes.player(slug, episode))
                     },
+                    onOtherSources = { id -> navController.navigate(Routes.movieDetail(id)) },
                     onGenreClick = { genreSlug ->
                         navController.navigate(Routes.browse("genres/$genreSlug"))
                     }
