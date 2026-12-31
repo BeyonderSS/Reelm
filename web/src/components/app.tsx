@@ -102,7 +102,7 @@ export function Nav() {
           {adminOn && <Link href="/admin" className="beam rounded-md py-1 font-display text-[17px] font-semibold text-primary">Admin</Link>}
         </nav>
         <div className="flex-1 md:hidden" />
-        <form role="search" onSubmit={search} className={cn("relative hidden h-10 items-center rounded-full transition-[width,background-color] duration-300 ease-dusk md:flex", open ? "w-72 bg-white/10" : "w-10")}>
+        <form role="search" onSubmit={search} className={cn("relative hidden h-10 items-center rounded-full has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-primary transition-[width,background-color] duration-300 ease-dusk md:flex", open ? "w-72 bg-white/10" : "w-10")}>
           {/* always type=button: switching to submit mid-click submitted the empty form and closed it again */}
           <button type="button" aria-label="Search" onClick={(e) => { if (open) e.currentTarget.form?.requestSubmit(); else { setOpen(true); setTimeout(() => input.current?.focus(), 50); } }}
             className={cn("beam grid size-10 shrink-0 place-items-center rounded-full", !open && "hover:bg-white/8", active(path, "/search") && !open && "text-primary")}><Search className="size-5" /></button>

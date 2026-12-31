@@ -193,6 +193,7 @@ export default function HomePage() {
   // hidden kinds aren't even fetched
   const anime = useApi(sh("anime") ? "anime/home" : null), movies = useApi(sh("movies") ? "movies/catalog?key=movie/top" : null);
   const ind = useApi<{ country: string; rows: { title: string; items: any[] }[] }>(sh("movies") || sh("series") ? "india" : null);
+  const fresh = useApi<{ title: string; items: any[] }[]>(sh("movies") || sh("series") ? "new" : null);
   const [lang] = useState(audioLang); // "" on the server; only reorders rows that load client side
   const [cw, removeCw] = useContinue();
   const [f, setF] = useState<Filter>("all");
@@ -204,7 +205,8 @@ export default function HomePage() {
   const is = (x: Filter) => f === "all" || f === x;
   // Indian rows lead for viewers in India or who chose an Indian audio language; otherwise they follow the Cinemeta rows
   const indiaFirst = ind.data?.country === "IN" || INDIAN.includes(lang);
-  const indiaRows = (ind.data?.rows ?? []).map((r) => ({ title: r.title, items: r.items.map(mediaCard).filter((c) => kidsOk(c, k, s.profile) && (f === "all" || c.href.endsWith(f === "movies" ? "type=movie" : "type=series"))) }));
+  const cardsOf = (rows: { title: string; items: any[] }[]) => rows.map((r) => ({ title: r.title, items: r.items.map(mediaCard).filter((c) => kidsOk(c, k, s.profile) && (f === "all" || c.href.endsWith(f === "movies" ? "type=movie" : "type=series"))) }));
+  const indiaRows = cardsOf(ind.data?.rows ?? []);
   const slides: Slide[] = cw[0] ? [resumeSlide(cw[0])] : [];
   const desi = indiaFirst ? (ind.data?.rows ?? []).flatMap((r) => r.items).filter((x) => x.backdrop && x.type === "movie" && kidsOk(mediaCard(x), k, s.profile)).slice(0, 2) : [];
   const m = ((movies.data ?? []) as any[]).filter((x) => x.backdrop && kidsOk(mediaCard(x), k)).slice(0, 3);
@@ -251,6 +253,7 @@ export default function HomePage() {
       {loading && !slides.length ? <div className="skel mx-4 h-[500px] rounded-[24px] md:mx-10 md:h-[min(620px,74vh)]" /> : slides.length ? <Hero slides={slides} /> : <div className="h-8" />}
       <div className="relative z-10 mt-6 md:mt-8"><ContinueStrip items={cw} onRemove={removeCw} /></div>
       {f === "all" ? <HomeRecs /> : null}
+      {(f === "all" || f === "movies" || f === "series") && cardsOf(fresh.data ?? []).map((r) => <Rail key={r.title} title={r.title} items={r.items} />)}
       {indiaFirst && indian}
       {sh("anime") && is("anime") && <Row title="Trending anime" path="anime/home" map={(d) => d.trending.map(animeCard)} />}
       {sh("movies") && is("movies") && <Row title="Popular movies" path="movies/catalog?key=movie/top" map={(d) => d.map(mediaCard)} />}

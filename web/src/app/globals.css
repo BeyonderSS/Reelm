@@ -283,6 +283,11 @@ video::cue { background: rgb(21 23 31 / 0.72); color: #e9eaf0; font-family: var(
 .epstub[data-current]::after { box-shadow: inset 0 0 0 2px rgb(242 180 90 / 0.55); }
 .ticket:is(:hover, :focus-within)::after, .epstub:is(:hover, :focus-within)::after { box-shadow: inset 0 0 0 3px #f2b45a; }
 textarea.giant:focus-visible { outline: none; }
+/* unlayered, like .giant: utilities can't override it. The search box is an unseen layer that must wrap exactly as the text behind it. */
+textarea.giant { color: transparent; }
+form[role="search"] .giant { text-wrap: wrap; }
+/* the header pill rings itself; the bare input inside it would draw a square */
+form[role="search"] input:focus-visible { outline: none; }
 /* each stub takes its light from its own poster: the art, blurred to a wash */
 .ticket .tint { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scale(1.8); filter: blur(26px) saturate(1.5); opacity: 0.5; }
 .ticket .shade { position: absolute; inset: 0; background: linear-gradient(135deg, rgb(20 21 28 / 0.15), rgb(16 17 24 / 0.75)); }

@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { RotateCcw, X } from "lucide-react";
 import { CardTv } from "@/components/play-on-tv";
 import { animeCard, Grid, GridSkeleton, kidsOk, mediaCard, Notice } from "@/components/app";
-import { shows, showsMovies, type CardData, type Profile } from "@/lib/core";
+import { animeTwins, shows, showsMovies, type CardData, type Profile } from "@/lib/core";
 import { useApi, useSession } from "@/lib/session";
 import { band, score } from "@/lib/search-rank";
 import { track } from "@/lib/telemetry";
@@ -44,7 +44,15 @@ function Search() {
   const ani = useApi(term && tab !== "movies" ? `anime/search?q=${encodeURIComponent(term)}` : null);
   const mov = useApi(term && tab !== "anime" ? `movies/search?q=${encodeURIComponent(term)}${s.profile?.mature && !s.profile.kids ? "&mature=1" : ""}` : null);
   const ok = (c: CardData) => kidsOk(c, s.profile?.kids, s.profile);
-  const a = ((ani.data ?? []) as any[]).map(animeCard).filter(ok), m = ((mov.data ?? []) as any[]).map(mediaCard).filter(ok);
+  // All shows an anime once, as anime; its series/film entry stays on the Movies & TV tab and the anime page
+  const [twins, setTwins] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    setTwins([]);
+    if (tab === "all" && ani.data && mov.data) animeTwins(ani.data as any[], mov.data as any[]).then((t) => live && setTwins(t.map((x) => x.id)));
+    return () => { live = false; };
+  }, [ani.data, mov.data, tab]);
+  const a = ((ani.data ?? []) as any[]).map(animeCard).filter(ok), m = ((mov.data ?? []) as any[]).filter((x) => tab !== "all" || !twins.includes(x.id)).map(mediaCard).filter(ok);
   const all = tab === "anime" ? a : tab === "movies" ? m : merge(term, a, m);
   const sides = tab === "all" ? [ani, mov] : [tab === "anime" ? ani : mov];
   const loading = !all.length && sides.some((x) => x.loading), error = sides.every((x) => x.error) ? sides[0].error : undefined;

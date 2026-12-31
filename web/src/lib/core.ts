@@ -1,4 +1,5 @@
 import { epsKey, finished, frac, mergeEps, type Eps } from "./eps";
+import { isAnime, isTwin, sameYear } from "./search-rank";
 export const API = process.env.NEXT_PUBLIC_REELM_API_URL || "https://reelm-api.ssbeyonder.workers.dev";
 export const WS = API.replace(/^http/, "ws");
 
@@ -104,6 +105,19 @@ const legacy = (k: string) => k.startsWith("movie:") || /^media:(?!(movie|series
 export const watchHref = (p: Play, f = 0) => `/watch?p=${encodeURIComponent(JSON.stringify(p))}${f > 0 && f < 0.95 ? `&f=${f.toFixed(4)}` : ""}`;
 /** Android's mirror-mode ids ("nm:<provider>:<id|prefix|Title>"): the web can't reach the mirrors, so it plays the same title from its own sources. */
 export const mirrorTitle = (id: string) => { const t = (id.split("|")[2] ?? "").replace(/\+/g, " "); try { return decodeURIComponent(t); } catch { return t; } };
+/** The Movies & TV entries that are one of these anime: search shows one card for both, and the anime page links the other's sources. */
+export async function animeTwins(anime: { slug: string; title: string; type?: string; year?: number }[], media: any[]): Promise<any[]> {
+  const same = async (m: any) => {
+    const d = await get(`movies/detail?id=${encodeURIComponent(m.id)}&type=${m.type}`);
+    if (!isAnime(d)) return false;
+    // search results carry no year, the anime's own page does
+    for (const a of anime.filter((a) => isTwin(a, m))) if (sameYear(a.year ?? (await get(`anime/detail?slug=${a.slug}`)).year, d.year)) return true;
+    return false;
+  };
+  const found = media.filter((m) => anime.some((a) => isTwin(a, m)));
+  const yes = await Promise.all(found.map((m) => same(m).catch(() => false))); // an unconfirmed one stays listed
+  return found.filter((_, i) => yes[i]);
+}
 /** The regular id (tt…, tmdb:…, mb:…) of the title with exactly this name (type and nearest year when known), null when search has none. */
 export async function unmirror(title: string, type?: string, year?: number): Promise<string | null> {
   const n = normTitle(title), hits = (await get<any[]>(`movies/search?q=${encodeURIComponent(title)}`).catch(() => [] as any[]))
