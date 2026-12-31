@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { oneVisit, makeAxios, makeFetch, pickSeason, pickQualities, pickEpisode, NOT_MEDIA, TRIAL, kindOf, casesFor, checkProvider, order, enough, tripped, nextBreaker, fanOut, remember, seriesYear } from "./vega.ts";
+import { oneVisit, makeAxios, makeFetch, pickSeason, pickQualities, pickEpisode, NOT_MEDIA, TRIAL, kindOf, casesFor, checkProvider, order, enough, tripped, nextBreaker, fanOut, remember, seriesYear, accept, dated, streams } from "./vega.ts";
 assert.ok(NOT_MEDIA.test("https://x.y/config-ab12.json") && !NOT_MEDIA.test("https://x.y/f.mkv?t=1") && !NOT_MEDIA.test("https://pixeldrain.com/api/file/abc"));
 assert.ok(TRIAL.test("Gangs of Wasseypur - Hindi - 1080p - preview") && !TRIAL.test("Gangs of Wasseypur - Hindi - 1080p") && !TRIAL.test("Dhurandhar - Hindi, Tamil, Telugu - 720p")); // castle trial clips
 const R = (status: number, url: string, text = "", headers = {}) => ({ status, url, text, headers });
@@ -87,6 +87,43 @@ assert.equal(nextBreaker(e, false, 0), undefined); // a working search resets it
 assert.ok(!seriesYear("Download Squid Game: The Challenge (2023) Season 1 [S01]", 2021, 1)); // another show
 assert.ok(seriesYear("Download Squid Game – Season 2 (2024) Multi Audio", 2021, 2) && seriesYear("Squid Game (Season 1) Dual Audio", 2021, 1) && seriesYear("Squid Game S01 2021", 2021, 1) && seriesYear("X 2023", 0, 1));
 assert.ok(seriesYear("Panchayat (Season 01-03) 2024 Complete Amazon Prime WEB-Series", 2020, 1) && !seriesYear("Panchayat (Season 1) 2025", 2020, 1)); // a pack carries its latest season's year
+{ // accept: one real case or more per rule of the contract (40 titles x 29 providers replay)
+  const A = (title: string, year: number, imdb: string, post: string, page = "", type: "movie" | "series" = "movie") => accept({ title, year, type, imdb }, post, page);
+  assert.ok(A("Solo Leveling", 2024, "tt21209876", "Ore Dake Level Up na Ken", "tt21209876", "series")); // 1: same id
+  assert.ok(A("Animal", 2023, "tt13751694", "Animal 2023 Hindi Download 2160p HEVC WEB-DL", "tt21376524")); // 3: other id, same name and year
+  assert.ok(!A("The Odyssey", 2026, "tt33764258", "The Odyssey", "tt0118414") && !A("Avatar: The Last Airbender", 2005, "tt0417299", "Avatar: The Last Airbender (Season 1) WEB-DL", "tt9018736", "series"));
+  assert.ok(!A("Digger", 2026, "", "Digger (2020)")); // 4: another year
+  assert.ok(A("Jawan", 2023, "tt15354916", "Jawan (2023) Hindi") && A("Dark", 2017, "", "Dark (Season 2) [2019]", "", "series")); // 5: same name
+  assert.ok(A("RRR", 2022, "tt8178634", "RRR: Rise Roar Revolt (2022) Hindi") && A("Jawan", 2023, "tt15354916", "Jawan – Netflix (2023) Hindi ORG. DD5.1")); // 6: name, then a tagline
+  assert.ok(A("Dhurandhar: The Revenge", 2026, "tt39139925", "Dhurandhar 2 The Revenge (2026) Full Hindi Dubbed Movie")); // 7: 3+ words, close
+  assert.ok(!A("Dhurandhar: The Revenge", 2026, "tt39139925", "Jaws: The Revenge") && !A("The Boys", 2019, "tt1190634", "The Big Boys", "", "series") && !A("Zootopia 2", 2025, "tt26443597", "Zootopia 2 Announcement")); // 8
+  // a year in the name; a series with a dash tagline; other scripts
+  assert.ok(A("Blade Runner 2049", 2017, "", "Blade Runner 2049 (2017) Dual Audio") && !A("Blade Runner 2049", 2017, "", "Blade Runner (1982)"));
+  assert.ok(A("1917", 2019, "", "1917 (2019) BluRay") && A("1917", 2019, "", "1917") && !A("1917", 2019, "", "1917 (1970)"));
+  assert.ok(A("Squid Game", 2021, "", "Squid Game – Netflix Original (Season 1)", "", "series") && !A("Squid Game", 2021, "", "Squid Game: The Challenge (Season 1)", "", "series") && !A("Friends", 1994, "", "Friends - 2", "", "series"));
+  assert.ok(!A("Leo", 2023, "", "लियो") && !A("लियो", 2023, "", "जवान") && A("लियो", 2023, "", "लियो (2023)") && !A("???", 2023, "", "!!!"));
+}
+{ // the id search and the second search may fail without tripping the breaker; the title search still counts; an id hit wins and its meta is asked once
+  const store: Record<string, string> = {}, real = globalThis.fetch, asked: string[] = []; let bad = /tt1234567|You%202018/, hits: Record<string, any[]> = {};
+  const ls = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => void (store[k] = v) } });
+  globalThis.fetch = (async (u: any) => new Response(/manifest/.test(u) ? "[]" : `
+    exports.getSearchPosts = async ({ searchQuery: q, providerContext: { axios } }) => (await axios.get("https://s.x/?s=" + encodeURIComponent(q))).data;
+    exports.getMeta = async ({ link, providerContext: { axios } }) => (await axios.get(link)).data;`)) as typeof fetch;
+  const net = async (u: string) => { asked.push(u); return bad.test(u) ? R(403, u) : R(200, u, JSON.stringify(hits[u] ?? []), { "content-type": "application/json" }); };
+  const run = (title: string) => streams(title, 2018, "movie", 0, 0, net, undefined, undefined, "tt1234567");
+  await run("You");
+  assert.ok(asked.some((u) => u.includes("tt1234567")) && asked.some((u) => u.includes("You%202018"))); assert.deepEqual(JSON.parse(store["reelm.vegaBreaker"] ?? "{}"), {});
+  bad = /s=Me/; await run("Me"); assert.ok(Object.values(JSON.parse(store["reelm.vegaBreaker"])).every((x) => x === "1,0") && store["reelm.vegaBreaker"].includes("hdhub4u"));
+  bad = /none/; asked.length = 0; hits = { "https://s.x/?s=tt1234567": [{ title: "Them", link: "https://s.x/them" }], "https://s.x/?s=Them": [{ title: "Them (2018)", link: "https://s.x/b" }], "https://s.x/them": { imdbId: "tt1234567", linkList: [] } as any };
+  await run("Them"); assert.equal(asked.filter((u) => u === "https://s.x/them").length, 5); assert.ok(!asked.includes("https://s.x/b")); // 5 providers, once each
+  // posts the cleaner cuts at the title's own year still get as far as their meta
+  asked.length = 0; hits = { "https://s.x/?s=1917": [{ title: "1917 (2018) BluRay", link: "https://s.x/1917" }], "https://s.x/1917": { linkList: [] } as any };
+  await run("1917"); assert.ok(asked.includes("https://s.x/1917"));
+  asked.length = 0; hits = { "https://s.x/?s=1923": [{ title: "1923 (Season 1) Dual Audio", link: "https://s.x/1923" }], "https://s.x/1923": { linkList: [] } as any };
+  await streams("1923", 2022, "series", 1, 1, net); assert.ok(asked.includes("https://s.x/1923") && !asked.some((u) => u.includes("Season")));
+  globalThis.fetch = real; if (ls) Object.defineProperty(globalThis, "localStorage", ls); else delete (globalThis as any).localStorage;
+}
 
 // one visible tab per host at a time and none again for 2 min: concurrent and repeated unlocks share the first visit
 { let runs = 0; const run = async () => ++runs, t = 1_000_000;
@@ -95,3 +132,5 @@ assert.ok(seriesYear("Panchayat (Season 01-03) 2024 Complete Amazon Prime WEB-Se
   await oneVisit("userver.x", run, t + 119_000); assert.equal(runs, 1);
   await oneVisit("other.x", run, t + 100); assert.equal(runs, 2);
   await oneVisit("userver.x", run, t + 121_000); assert.equal(runs, 3); }
+{ const king = { title: "King", year: 2026, type: "movie" as const }; // a film page's year tag dates a post that names none
+  assert.ok(!accept(king, dated("King", ["India", "2002"])) && accept(king, dated("King", ["2026"])) && accept(king, dated("King")) && accept(king, dated("King (2026)", ["2002"]))); }

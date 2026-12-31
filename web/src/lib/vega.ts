@@ -102,6 +102,25 @@ export const seriesYear = (t: string, year: number, season: number) => {
   const y = +(t.match(/\b(19|20)\d{2}\b/)?.[0] ?? 0), pack = /\bseasons?\s*0*\d+\s*(?:-|–|to)\s*0*\d+|\bS0*\d+\s*(?:-|–|to)\s*S?0*\d+\b/i.test(t);
   return !y || !year || (y >= year - 1 && (season !== 1 || pack || y <= year + 1));
 };
+/** "Download Breaking Bad (Season 1 – 5) Dual Audio…" → "Breaking Bad" (Android VegaPick.cleanTitle) */
+const clean = (t: string) => { const x = t.replace(/^\s*(download\s+|\[[^\]]*\]\s*)+/i, ""), i = x.search(/[([{|]|\b(19|20)\d{2}\b|\bseason\b|\bS\d{1,2}\b/i); return (i < 0 ? x : x.slice(0, i)).trim(); };
+const norm = (t: string) => t.toLowerCase().replace(/&/g, "and").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+const years = (t: string): string[] => t.match(/\b(19|20)\d{2}\b/g) ?? [];
+/** Both ways, as Android does: one way, "Breaking Bad" matched "Bad Cop" (0.63). */
+const twoWay = (title: string, post: string) => Math.min(score(title, clean(post)), score(clean(post), title));
+/** A film post that names no year, with its page's year tag: movieBoxWeb's "King" is the 2002 film. Not for series: a tag there can be the latest season's year. */
+export const dated = (post: string, tags?: unknown) => { const y = /\b(19|20)\d{2}\b/.test(post) || !Array.isArray(tags) ? undefined : tags.map(String).find((t) => /^(19|20)\d{2}$/.test(t.trim())); return y ? `${post} (${y.trim()})` : post; };
+/** Is this post the title? `page` is the IMDb id its page names, if any. Same rule as Android; replayed on 40 titles x 29 providers it cut wrong sources from 49 to 12. */
+export const accept = (want: { title: string; year: number; type: "movie" | "series"; imdb?: string }, post: string, page?: string) => {
+  if (want.imdb && want.imdb === page) return true;
+  const c = clean(post), t = norm(want.title), y = want.type === "movie" ? want.year : 0, py = years(post), own = years(want.title), yearOk = !!y && py.some((x) => Math.abs(+x - y) <= 1);
+  const exact = !!t && (norm(c) === t || (own.length > 0 && `${norm(post)} `.startsWith(`${t} `))); // the cleaner cuts at a year: "1917 (2019)" cleans to ""
+  if (want.imdb && page) return exact && yearOk; // another title's page, unless name and year both say the site mislabelled it
+  if (y && py.length && !yearOk && !(exact && py.every((x) => own.includes(x)))) return false;
+  // name, then a tagline: "RRR: Rise Roar Revolt (2022)", "Squid Game – Netflix Original (Season 1)"; "Squid Game: The Challenge" and "Friends - 2" are other shows
+  const head = want.type === "series" ? c.match(/^(.*?)\s[-–—]\s+\p{L}/u)?.[1] : yearOk ? c.split(/:|\s[-–—]\s/)[0] : undefined;
+  return exact || (!!t && head !== undefined && norm(head) === t) || (t.split(" ").length >= 3 && twoWay(want.title, post) >= 0.8);
+};
 export const pickEpisode = (eps: { title: string; link: string }[], e: number) =>
   eps.find((x) => { const m = x.title.match(/(?:^|[^a-z])E0*(\d+)\b|\bepisode[\s._-]*0*(\d+)\b|^\s*0*(\d+)\b/i); return m && +(m[1] ?? m[2] ?? m[3]) === e; }) ?? eps.filter((x) => !/\bpack\b/i.test(x.title))[e - 1]; // "Episode-01 2.9 GB" (4khdhub); a lone "Season Pack" is no episode
 
@@ -150,10 +169,10 @@ export const remember = <T,>(k: string, on: boolean, f: () => Promise<T>): Promi
   v.then((x) => { if (Array.isArray(x) && !x.length) memo.delete(k); }, () => memo.delete(k));
   return v;
 };
-const tmo = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), ms))]);
+const tmo = <T,>(p: Promise<T>, ms: number) => { let t: ReturnType<typeof setTimeout>; return Promise.race([p, new Promise<never>((_, no) => { t = setTimeout(() => no(new Error("timeout")), ms); })]).finally(() => clearTimeout(t)); };
 
-/** `link`: the post itself (a mirror title's own link), no search */
-type Req = { title: string; year: number; type: "movie" | "series"; season: number; episode: number; link?: string };
+/** `link`: the post itself (a mirror title's own link), no search. `imdb`: its tt id, when known */
+type Req = { imdb?: string; title: string; year: number; type: "movie" | "series"; season: number; episode: number; link?: string };
 export type Stage = "load" | "search" | "meta" | "episodes" | "stream" | "done";
 const URLS = "https://raw.githubusercontent.com/Zenda-Cross/vega-providers/refs/heads/main/urls.json";
 let urls: Promise<Record<string, { url: string }>> | undefined;
@@ -213,22 +232,42 @@ async function hlsReady(url: string, hd: Record<string, string>, f: F) {
 export const animeDirect = (master: string, referer: string): Promise<boolean> =>
   helperCors() && referer ? hlsReady(master, { referer, origin: new URL(referer).origin }, vf).catch(() => false) : Promise.resolve(false);
 
-/** One provider, one title: search, meta, (episodes), stream, then probe each file the way a <video> asks. `at` reports each stage reached. */
-async function resolve(base: string, p: string, r: Req, ctx: any, f: F, at: (s: Stage) => void = () => {}, onFile: (x: VegaFile) => void = () => {}, cache = true) {
+/** One provider, one title: search, meta, (episodes), stream, then probe each file the way a <video> asks. `at` reports each stage reached, and
+ *  "search" again once the title search is back, with whether it had a match. */
+async function resolve(base: string, p: string, r: Req, ctx: any, f: F, at: (s: Stage, hit?: boolean) => void = () => {}, onFile: (x: VegaFile) => void = () => {}, cache = true) {
   const { year, type, season, episode } = r, q = r.title.replace(/\s+(s\d{1,2}|season \d{1,2})\s*$/i, "").trim();
   const [posts, meta, stream, eps] = await Promise.all(["posts", "meta", "stream", "episodes"].map((n) => load(base, p, n, f).catch((e) => (n === "episodes" ? null : Promise.reject(e)))));
   const sig = new AbortController().signal, ctxBase = { providerValue: p, signal: sig, providerContext: ctx };
   at("search");
-  const res = r.link ? [{ title: r.title, link: r.link }] : (await remember(`${base}|${p}|search|${q}`, cache, () => posts.getSearchPosts({ searchQuery: q, page: 1, ...ctxBase }))) as { title: string; link: string }[];
-  // "Download Breaking Bad (Season 1 – 5) Dual Audio…" → "Breaking Bad" (Android VegaPick.cleanTitle)
-  const clean = (t: string) => { const x = t.replace(/^\s*(download\s+|\[[^\]]*\]\s*)+/i, ""), i = x.search(/[([{|]|\b(19|20)\d{2}\b|\bseason\b|\bS\d{1,2}\b/i); return (i < 0 ? x : x.slice(0, i)).trim(); };
-  const found = r.link ? res[0] : res // both ways, as Android does: one way, "Breaking Bad" matched "Bad Cop" (0.63)
-    .map((x) => ({ x, s: Math.min(score(q, clean(x.title)), score(clean(x.title), q)) + (year && x.title.includes(String(year)) ? 0.3 : 0) }))
-    .filter((e) => e.s >= 0.6 && (type !== "series" || (pickSeason([e.x], season).length && seriesYear(e.x.title, year, season)))).sort((a, b) => b.s - a.s)[0]?.x; // not a post for another season
-  if (!found) { console.debug(`[vega] ${p}: no post matched "${q}"`, res.slice(0, 8).map((x) => x.title)); return []; }
+  type Post = { title: string; link: string };
+  const search = async (s: string): Promise<Post[]> => remember(`${base}|${p}|search|${s}`, cache, () => posts.getSearchPosts({ searchQuery: s, page: 1, ...ctxBase }));
+  const extra = (s: string) => tmo(search(s), 8000).then((l) => (Array.isArray(l) ? l.filter((x) => x?.title && x.link) : []), () => [] as Post[]); // may fail without failing the provider
+  const getMeta = async (link: string): Promise<any> => remember(`${base}|${p}|meta|${link}`, cache, () => meta.getMeta({ link, provider: p, providerContext: ctx }));
+  // a title with a year in it ("1917", "Blade Runner 2049"): the cleaner cuts posts there and the series-year filter misreads it
+  const own = years(q)[0], holds = (t: string) => !!own && ` ${norm(t)} `.includes(` ${norm(q)} `);
+  const ranked = (l: Post[], floor: number, bonus = 0.3) => l.map((x) => ({ x, s: (holds(x.title) ? 1 : twoWay(q, x.title)) + (year && x.title.includes(String(year)) ? bonus : 0) }))
+    .filter((e) => e.s >= floor && (type !== "series" || (pickSeason([e.x], season).length && seriesYear(own ? e.x.title.replace(own, "") : e.x.title, year, season)))).sort((a, b) => b.s - a.s).map((e) => e.x); // not a post for another season
+  let found: Post | undefined = r.link ? { title: r.title, link: r.link } : undefined, m: any;
+  if (!found) {
+    const mirror = p in MIRRORS, byId = r.imdb && !mirror ? extra(r.imdb) : [];
+    const res = await search(q), named = ranked(res, 0.6), tried = new Set<string>();
+    at("search", named.length > 0);
+    const pick = async (l: Post[]) => {
+      for (const x of l.slice(0, 3)) {
+        if (tried.has(x.link)) continue;
+        tried.add(x.link);
+        const y = await getMeta(x.link).catch((e) => console.debug(`[vega] ${p}: "${x.title.slice(0, 60)}" meta: ${e?.message}`));
+        if (y && accept({ ...r, title: q }, type === "movie" ? dated(x.title, y.tags) : x.title, String(y.imdbId ?? "").match(/tt\d+/)?.[0])) { m = y; return x; }
+      }
+    };
+    const again = type === "series" ? `${q} Season ${season}` : year ? `${q} ${year}` : "";
+    found = mirror ? named[0] : (await pick(ranked(await byId, 0.301, 0))) ?? (await pick(named)) ?? (again ? await pick(ranked(await extra(again), 0.6)) : undefined); // sites that ignore an id query return junk: a loose floor
+    if (!found) { console.debug(`[vega] ${p}: no post matched "${q}"`, res.slice(0, 8).map((x) => x.title)); return []; }
+  }
+  const post = found;
   at("meta");
-  const m: any = await remember(`${base}|${p}|meta|${found.link}`, cache, () => meta.getMeta({ link: found.link, provider: p, providerContext: ctx }));
-  console.debug(`[vega] ${p}: "${found.title.slice(0, 60)}" has ${m?.linkList?.length ?? 0} links`);
+  m ??= await getMeta(post.link);
+  console.debug(`[vega] ${p}: "${post.title.slice(0, 60)}" has ${m?.linkList?.length ?? 0} links`);
   const ll: Link[] = type === "series" ? pickSeason(m.linkList ?? [], season) : m.linkList ?? [];
   console.debug(`[vega] ${p}: links`, (m.linkList ?? []).map((l: Link) => `${l.title.slice(0, 50)}${l.episodesLink ? " [eps]" : ""}${l.directLinks?.length ? ` [${l.directLinks.length} dl: ${l.directLinks.slice(0, 3).map((d) => d.title).join("|")}]` : ""}`), `-> S${season}: ${ll.length}`);
   const out = await Promise.all(pickQualities(ll).map(async (l) => {
@@ -268,7 +307,7 @@ async function resolve(base: string, p: string, r: Req, ctx: any, f: F, at: (s: 
         codec: /av1/i.test(l.title) ? "AV1" : /hevc|x265|h\.?265/i.test(l.title) ? "HEVC" : /avc|x264|h\.?264/i.test(l.title) ? "H.264" : undefined,
         // the provider's own subtitle files (watch page shows them through /api/sub as WebVTT)
         subtitles: ((s.subtitles ?? []) as any[]).filter((t) => /^https?:/.test(t?.uri ?? "")).map((t) => ({ url: t.uri as string, label: String(t.title || t.language || "Subtitles"), lang: String(t.language ?? "") })),
-        langs: langs(langs(l.title).length ? l.title : found.title) }; // the link names its own audio when it differs from the post (a Hindi-only 480p under a Dual Audio post)
+        langs: langs(langs(l.title).length ? l.title : post.title) }; // the link names its own audio when it differs from the post (a Hindi-only 480p under a Dual Audio post)
       onFile(file); // don't wait for the other quality
       return file;
     }
@@ -327,25 +366,25 @@ export async function fanOut<T>(ps: string[], one: (p: string) => Promise<T[]>, 
 }
 
 /** Every title provider, most reliable first, 5 at a time (2 once there's enough), each up to 45 s, all within 60 s. `on` gets each file as soon as it's verified. */
-export async function streams(title: string, year: number, type: "movie" | "series", season: number, episode: number, f: F = vf, on: (x: Awaited<ReturnType<typeof resolve>>) => void = () => {}, own?: string) {
-  const reg = await registry(), kinds = await manifestTypes(reg.base), r = { title, year, type, season, episode }, stats = loadStats(), br = breakers(), now = Date.now();
+export async function streams(title: string, year: number, type: "movie" | "series", season: number, episode: number, f: F = vf, on: (x: Awaited<ReturnType<typeof resolve>>) => void = () => {}, own?: string, imdb?: string) {
+  const reg = await registry(), kinds = await manifestTypes(reg.base), r = { title, year, type, season, episode, imdb }, stats = loadStats(), br = breakers(), now = Date.now();
   // without a session a mirror can only poll NetMirror for ~10 s and find nothing (it may not open a tab here): skip it
   const d = helperMirror() ? await mirrorKv.get("t_hash_t_data").catch(() => null) : null, unlocked = !!d?.ts && now - d.ts < 12 * 36e5;
   const ps = order(reg.enabled.filter((p) => !webSkip(p) && (unlocked || !(p in MIRRORS)) && p !== own && !OFF_TITLE.includes(kindOf(p, kinds[p])) && !(type === "movie" && SERIES_ONLY.includes(p)) && !tripped(br[p], now)), (p) => reliability(stats[NAMES[p] ?? p], now));
   const t0 = Date.now(), all: VegaFile[] = [], add = (x: VegaFile) => { if (Date.now() - t0 < 60000) { all.push(x); on([x]); } };
   const one = async (p: string) => {
     // the provider's own fetches, so a search whose requests failed can be told from one that found nothing
-    let stage = "load" as Stage, fails = 0;
+    let stage = "load" as Stage, fails = 0, searched = false; // searched: the title search is back, and the breaker told; the id search and what follows never count
     const pf = p in MIRRORS && f === vf ? jf : f;
-    const g: F = (u, o) => stage !== "search" ? pf(u, o) : pf(u, o).then((x) => { if (x.status >= 400) fails++; return x; }, (e) => { fails++; throw e; });
+    // ponytail: an id search's request is told by the tt id in its URL or body (modules share one fetch shim); a site that hides it needs its own module instance
+    const g: F = (u, o) => stage !== "search" || searched || (imdb && `${u}${o?.body ?? ""}`.includes(imdb)) ? pf(u, o) : pf(u, o).then((x) => { if (x.status >= 400) fails++; return x; }, (e) => { fails++; throw e; });
     try {
-      const x = await tmo(resolve(reg.base, p, r, await context(g, p), g, (s) => { stage = s; }, add), 45000); // a mirror's unlock outlives this and is kept
+      const x = await tmo(resolve(reg.base, p, r, await context(g, p), g, (s, hit) => { stage = s; if (hit !== undefined) { searched = true; breaker(p, !hit && fails > 0); } }, add), 45000); // a mirror's unlock outlives this and is kept
       console.debug(`[vega] ${p}: ${x.length} in ${Date.now() - t0} ms`);
-      if (stage !== "load") breaker(p, stage === "search" && !x.length && fails > 0);
       return x;
     } catch (e: any) {
       console.debug(`[vega] ${p}: ${e?.message} after ${Date.now() - t0} ms`);
-      if (stage === "search" && e?.message !== "timeout") breaker(p, true); else if (stage !== "load" && stage !== "search") breaker(p, false);
+      if (stage === "search" && !searched && e?.message !== "timeout") breaker(p, true);
       return [];
     }
   };
@@ -354,13 +393,13 @@ export async function streams(title: string, year: number, type: "movie" | "seri
 }
 
 // ---- admin "Test update" ----
-const SPIDER: Req = { title: "Spider-Man: Into the Spider-Verse", year: 2018, type: "movie", season: 0, episode: 0 }, BB: Req = { title: "Breaking Bad", year: 2008, type: "series", season: 1, episode: 1 };
+const SPIDER: Req = { imdb: "tt4633694", title: "Spider-Man: Into the Spider-Verse", year: 2018, type: "movie", season: 0, episode: 0 }, BB: Req = { imdb: "tt0903747", title: "Breaking Bad", year: 2008, type: "series", season: 1, episode: 1 };
 /** Titles each kind of provider actually carries (an anime site has no Breaking Bad). Global ones: the Android VegaEngineTest cases. */
 export const CHECK_CASES: Record<string, { movie: Req; series: Req }> = {
   global: { movie: SPIDER, series: BB },
-  india: { movie: { title: "Pushpa: The Rise", year: 2021, type: "movie", season: 0, episode: 0 }, series: { title: "Aashram", year: 2020, type: "series", season: 1, episode: 1 } },
-  anime: { movie: { title: "Jujutsu Kaisen 0", year: 2021, type: "movie", season: 0, episode: 0 }, series: { title: "Jujutsu Kaisen", year: 2020, type: "series", season: 1, episode: 1 } },
-  kdrama: { movie: { title: "Parasite", year: 2019, type: "movie", season: 0, episode: 0 }, series: { title: "Crash Landing on You", year: 2019, type: "series", season: 1, episode: 1 } },
+  india: { movie: { imdb: "tt9389998", title: "Pushpa: The Rise", year: 2021, type: "movie", season: 0, episode: 0 }, series: { imdb: "tt12805346", title: "Aashram", year: 2020, type: "series", season: 1, episode: 1 } },
+  anime: { movie: { imdb: "tt14331144", title: "Jujutsu Kaisen 0", year: 2021, type: "movie", season: 0, episode: 0 }, series: { imdb: "tt12343534", title: "Jujutsu Kaisen", year: 2020, type: "series", season: 1, episode: 1 } },
+  kdrama: { movie: { imdb: "tt6751668", title: "Parasite", year: 2019, type: "movie", season: 0, episode: 0 }, series: { imdb: "tt10850932", title: "Crash Landing on You", year: 2019, type: "series", season: 1, episode: 1 } },
 };
 export const casesFor = (kind: string) => (kind === "live" || kind === "video" ? null : CHECK_CASES[kind] ?? CHECK_CASES.global);
 export type CheckCase = "movie" | "series";

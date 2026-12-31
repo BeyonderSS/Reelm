@@ -123,7 +123,9 @@ export async function streamAll(q: URLSearchParams, on: (part: any[]) => void = 
   // Vega providers (open-source scrapers, see vega.ts): same gate, needs Helper 1.2+ (any host, Referer rules).
   const vegaPart = async () => {
     if (typeof document === "undefined" || !q.get("title") || !helperVega()) return [];
-    return (await import("./vega")).streams(q.get("title")!, num(q.get("year")), q.get("type") === "series" ? "series" : "movie", num(q.get("s")), num(q.get("e")), undefined, on, mirrorOf(id)); // a mirror title asks its own mirror first, by its id (the watch page)
+    // the tt id, to match posts by: a TMDB title's is looked up, for 2 s at most
+    const imdb = id.startsWith("tt") ? id : id.startsWith("tmdb:") ? await Promise.race([json(`/api/movies/tmdb?id=${encodeURIComponent(id)}`).then((d) => d.imdb || undefined, () => undefined), new Promise<undefined>((r) => setTimeout(r, 2000))]) : undefined;
+    return (await import("./vega")).streams(q.get("title")!, num(q.get("year")), q.get("type") === "series" ? "series" : "movie", num(q.get("s")), num(q.get("e")), undefined, on, mirrorOf(id), imdb); // a mirror title asks its own mirror first, by its id (the watch page)
   };
   const t0 = Date.now(), log = (n: string) => <T,>(p: Promise<T>) => p.then((x: any) => (console.debug(`[stream] ${n}: ${x?.length} in ${Date.now() - t0} ms`), x), (e) => { console.debug(`[stream] ${n}: ${e?.message} after ${Date.now() - t0} ms`); throw e; });
   const r = await Promise.allSettled([log("moviebox")(mbPart().then(emit)), log("dramachi")(drPart().then(emit)), log("4khdhub")(fkPart().then(emit)), log("vega")(vegaPart())]);
