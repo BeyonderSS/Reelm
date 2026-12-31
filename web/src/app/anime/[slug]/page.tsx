@@ -43,7 +43,7 @@ export default function Anime({ params }: { params: Promise<{ slug: string }> })
   useEffect(() => {
     let live = true;
     setOther(undefined);
-    if (a && mov.data) animeTwins([a], mov.data as any[]).then((t) => live && setOther(t[0]));
+    if (a && mov.data) animeTwins([{ ...a, slug }], mov.data as any[]).then((t) => live && setOther(t[0]));
     return () => { live = false; };
   }, [a, mov.data]);
   if (d.error) return <Notice title="This title didn't load" body={d.error}><Link href="/" className={pill.secondary}>Go home</Link></Notice>;

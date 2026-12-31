@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isAnime, isTwin, rank } from "./search-rank.ts";
+import { isAnime, isTwin, rank, sameYear } from "./search-rank.ts";
 const mb = (id: string, title: string, year: number, genres: string[]) => ({ id: `mb:${id}`, title, year, genres });
 const MB = [
   mb("1", "Gangs of Wasseypur [Hindi]", 2012, ["Action", "Comedy", "Crime"]), mb("2", "Gang Rape", 2013, ["Crime"]), mb("3", "Gang Bang", 2014, ["Erotic", "Hot", "Romance"]),
@@ -38,3 +38,6 @@ assert.ok(!isTwin({ title: "Attack on Titan", type: "TV" }, { title: "Attack on 
 assert.ok(!isTwin({ title: "Attack on Titan OVA", type: "OVA" }, { title: "Attack on Titan OVA", type: "series" }));
 assert.ok(isAnime({ genres: ["Animation", "Action"], country: "Japan" }) && isAnime({ genres: ["Anime"] }));
 assert.ok(!isAnime({ genres: ["Action", "Comedy"], country: "United States, Japan" }) && !isAnime({ genres: ["Animation"], country: "United States" }));
+assert.ok(sameYear(2013, 2013) && sameYear(2013, 2014));
+assert.ok(!sameYear(1999, 2011) && !sameYear(2001, 2019)); // Hunter x Hunter, Fruits Basket
+assert.ok(sameYear(undefined, 2011) && sameYear(2011, undefined));
