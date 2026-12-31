@@ -60,6 +60,9 @@ import java.net.URLEncoder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -99,7 +102,8 @@ class MoviesRepositoryImpl @Inject constructor(
             .map { "$it movies" to "movie/top/genre=$it" }
         // Cinemeta's charts are US IMDb charts with no Indian titles; Indian rows come from TMDB, first for users in India
         val indian = if (BuildConfig.TMDB_API_KEY.isBlank()) emptyList() else TMDB_ROWS.map { (key, row) -> row.first to key }
-        val rows = if (inIndia()) indian + global else global + indian
+        val new = if (BuildConfig.TMDB_API_KEY.isBlank()) emptyList() else newRows().map { (key, row) -> row.first to key }
+        val rows = new + if (inIndia()) indian + global else global + indian
         val loaded = coroutineScope {
             rows.map { (title, key) ->
                 async { runCatching { MediaRow(title, fetchCatalog(key, 0).filter { !KidsPolicy.active || KidsPolicy.media(it.genres) }, key) }.getOrNull() }
@@ -113,7 +117,7 @@ class MoviesRepositoryImpl @Inject constructor(
         safeApiCall { fetchCatalog(catalogKey, skip) }
 
     private suspend fun fetchCatalog(key: String, skip: Int): List<MediaItem> {
-        TMDB_ROWS[key]?.let { return tmdbRow(it.second, skip) }
+        (TMDB_ROWS[key] ?: newRows()[key])?.let { return tmdbRow(it.second, skip) }
         val parts = key.split("/", limit = 3)
         require(parts.size >= 2) { "Bad catalog key: $key" }
         val extras = listOfNotNull(parts.getOrNull(2), if (skip > 0) "skip=$skip" else null)
@@ -603,6 +607,23 @@ class MoviesRepositoryImpl @Inject constructor(
             "tmdb/in-new" to ("New in India" to "/movie/now_playing?region=IN")
         )
     }
+}
+
+/**
+ * Home's "new" rows, same queries as the web's. Movies by digital or disc release (type 4|5), not cinema, so there is
+ * likely something to play; first released within a year, so re-releases stay out.
+ */
+internal fun newRows(now: Long = System.currentTimeMillis()): Map<String, Pair<String, String>> {
+    val iso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    fun day(ago: Int) = iso.format(Date(now - ago * 86_400_000L))
+    val movies = "/discover/movie?include_adult=false&with_release_type=4|5&release_date.gte=${day(60)}&release_date.lte=${day(0)}" +
+        "&primary_release_date.gte=${day(365)}&sort_by=popularity.desc&vote_count.gte=5"
+    return linkedMapOf(
+        "tmdb/new-movies" to ("New movies" to movies),
+        "tmdb/new-in-movies" to ("New Indian movies" to "$movies&with_original_language=hi|te|ta|ml|kn"),
+        "tmdb/new-series" to ("New series" to "/discover/tv?include_adult=false&first_air_date.gte=${day(90)}&first_air_date.lte=${day(0)}" +
+            "&without_genres=10763|10764|10766|10767&sort_by=popularity.desc&vote_count.gte=5")
+    )
 }
 
 /** Mirror rows ⇄ the JSON saved per mirror on disk. */
