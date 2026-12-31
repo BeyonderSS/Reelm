@@ -8,7 +8,7 @@ import { EpisodeStrip, EpisodeStripSkeleton, type EpInfo } from "@/components/ep
 import { PlayOnTv } from "@/components/play-on-tv";
 import { histMs } from "@/lib/hub";
 import { frac } from "@/lib/eps";
-import { getHistory, kids, KIDS_BLOCKED, epProgress, syncHistory, watchHref, type Play as P } from "@/lib/core";
+import { animeTwins, getHistory, kids, KIDS_BLOCKED, epProgress, showsMovies, syncHistory, watchHref, type Play as P } from "@/lib/core";
 import { useApi, useSession } from "@/lib/session";
 
 /** MAL's "you might also like" mapped onto hianime; hianime's own generic list (as "Popular on Reelm") when MAL has nothing. */
@@ -37,6 +37,15 @@ export default function Anime({ params }: { params: Promise<{ slug: string }> })
     if (s.token) syncHistory(pid, s.token).then(read).catch(() => {});
   }, [s.profile, s.token, slug]);
   const a = d.data;
+  // the same anime in Movies & TV plays from the other providers
+  const mov = useApi(a && showsMovies(s.profile) ? `movies/search?q=${encodeURIComponent(a.title)}` : null);
+  const [other, setOther] = useState<{ id: string; type: string }>();
+  useEffect(() => {
+    let live = true;
+    setOther(undefined);
+    if (a && mov.data) animeTwins([a], mov.data as any[]).then((t) => live && setOther(t[0]));
+    return () => { live = false; };
+  }, [a, mov.data]);
   if (d.error) return <Notice title="This title didn't load" body={d.error}><Link href="/" className={pill.secondary}>Go home</Link></Notice>;
   if (!a) return <DetailSkeleton />;
   if (s.profile?.kids && !kids.anime(a.rating, a.genres)) return <Notice title={KIDS_BLOCKED} body="Switch profile to watch this."><Link href="/profiles" className={pill.secondary}>Switch profile</Link></Notice>;
@@ -58,6 +67,7 @@ export default function Anime({ params }: { params: Promise<{ slug: string }> })
             </Link>
           )}
           {!e.loading && (resumeEp || eps[0]) && <PlayOnTv className={pill.secondary} page={() => play(eps[0])} get={() => (resumeEp ? { payload: { ...play(resumeEp), lang: resume!.p.lang ?? lang }, positionMs: resume!.ms } : { payload: play(eps[0]), positionMs: 0 })} />}
+          {other && <Link href={`/title/${encodeURIComponent(other.id)}?type=${other.type}`} className={pill.secondary}>Other sources</Link>}
           <FavButton c={{ ...animeCard(a), href: `/anime/${slug}`, sub: a.type }} />
           <div role="radiogroup" aria-label="Audio" className="seg">
             {["sub", "dub"].filter((l) => l === "sub" || a.dub).map((l) => (

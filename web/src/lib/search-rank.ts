@@ -68,3 +68,12 @@ export function rank<T extends R>(q: string, src: { mb: T[]; tm: T[]; cm: T[] },
   }
   return kept.sort((a, b) => band(b.s) - band(a.s) || stars(b.it) - stars(a.it) || (b.it.year ?? 0) - (a.it.year ?? 0) || a.o - b.o).map((x) => x.it);
 }
+
+/** The same title in both catalogues ("TV" is a series, "MOVIE" a film). OVAs and specials have no counterpart. */
+export function isTwin(anime: { title: string; type?: string }, m: { title: string; type: string }) {
+  const kind = ({ tv: "series", movie: "movie" } as Record<string, string>)[anime.type?.toLowerCase() ?? ""];
+  return kind === m.type && compact(anime.title) === compact(m.title);
+}
+/** A title match alone would also catch live-action remakes ("One Piece"). MovieBox may omit the country. */
+export const isAnime = (d: { genres?: string[]; country?: string }) =>
+  !!d.genres?.some((g) => /^(animation|anime)$/i.test(g)) && (!d.country || /japan|\bJP\b/i.test(d.country));

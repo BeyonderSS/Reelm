@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rank } from "./search-rank.ts";
+import { isAnime, isTwin, rank } from "./search-rank.ts";
 const mb = (id: string, title: string, year: number, genres: string[]) => ({ id: `mb:${id}`, title, year, genres });
 const MB = [
   mb("1", "Gangs of Wasseypur [Hindi]", 2012, ["Action", "Comedy", "Crime"]), mb("2", "Gang Rape", 2013, ["Crime"]), mb("3", "Gang Bang", 2014, ["Erotic", "Hot", "Romance"]),
@@ -31,3 +31,10 @@ const SV = [mb("s1", "Hum Suryavasham Hain", 2022, ["Drama"]), { ...mb("s2", "So
 assert.ok(rank("suryavansam", { mb: SV, tm: [], cm: [] }, false).some((i) => i.title === "Sooryavansham [Hindi]"));
 assert.deepEqual(rank("inception", { mb: [mb("i", "Inception [Hindi]", 2010, ["Sci-Fi"])], tm: [], cm: [{ id: "tt1375666", title: "Inception", year: 2010 }] }, false).map((i) => [i.id, i.title]), [["mb:i", "Inception"]]);
 console.log("ok");
+
+// one card per anime: same title and kind, and confirmed Japanese animation
+assert.ok(isTwin({ title: "Attack on Titan", type: "TV" }, { title: "Attack on Titan [Hindi]", type: "series" }));
+assert.ok(!isTwin({ title: "Attack on Titan", type: "TV" }, { title: "Attack on Titan", type: "movie" }));
+assert.ok(!isTwin({ title: "Attack on Titan OVA", type: "OVA" }, { title: "Attack on Titan OVA", type: "series" }));
+assert.ok(isAnime({ genres: ["Animation", "Action"], country: "Japan" }) && isAnime({ genres: ["Anime"] }));
+assert.ok(!isAnime({ genres: ["Action", "Comedy"], country: "United States, Japan" }) && !isAnime({ genres: ["Animation"], country: "United States" }));
